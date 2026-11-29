@@ -26,6 +26,7 @@ import { FirstTimePricingNotice, SpotPriceBasis } from "./FirstTimePricingNotice
 import { FIRST_TIME_OFFER_MESSAGE, FIRST_TIME_COUNTER_MESSAGE } from "../utils/supplierPricing";
 import { useChatEntryScroll } from "../hooks/useChatEntryScroll";
 
+import ConfirmDialog from "./ConfirmDialog";
 // Hard cap on a single chat message's length — matches the DB check
 // constraint added for defense-in-depth (see migration 20260917000064).
 const MAX_MESSAGE_LENGTH = 2000;
@@ -76,6 +77,7 @@ export default function NegotiationChatWidget() {
     conversationId: conversation?.conversation_id, user, profile, aiSenderId: conversation?.business_owner_id,
   });
   const [proposalActing, setProposalActing] = useState(false);
+  const [declineTarget, setDeclineTarget] = useState(null);
   const [unreadCount, setUnreadCount] = useState(0);
   const [businessOwnerId, setBusinessOwnerId] = useState(null); 
   const [onlineBusinessOwnerIds, setOnlineBusinessOwnerIds] = useState(() => new Set());
@@ -952,10 +954,20 @@ export default function NegotiationChatWidget() {
                               className="flex flex-1 items-center justify-center gap-1 rounded-lg bg-[#F5F0E8] py-2 text-[10px] font-semibold text-[#5C4A32] hover:bg-[#EBE5D5] disabled:opacity-50 disabled:cursor-not-allowed">
                               <LuPencil className="h-3 w-3" /> Counter
                             </button>
-                            <button type="button" onClick={() => rejectCounteroffer(p)}
+                            <button type="button" onClick={() => setDeclineTarget(p)}
                               className="flex flex-1 items-center justify-center gap-1 rounded-lg bg-red-50 py-2 text-[10px] font-semibold text-red-600 hover:bg-red-100">
                               <LuX className="h-3 w-3" /> Reject
                             </button>
+                            <ConfirmDialog
+                        open={!!declineTarget && declineTarget.proposal_id === latestProposal?.proposal_id}
+                        title="Decline this offer?"
+                        confirmLabel="Decline"
+                        tone="danger"
+                        onCancel={() => setDeclineTarget(null)}
+                        onConfirm={() => { const p = declineTarget; setDeclineTarget(null); rejectCounteroffer(p); }}
+                      >
+                        <p>Declining ends this negotiation for good. A new proposal would have to be started to continue.</p>
+                      </ConfirmDialog>
                           </div>
                         )}
                         {!isMine && pricing.isFirstTimeSupplier && <p className="px-3.5 pb-3 text-xs leading-relaxed text-brown-mid">{FIRST_TIME_OFFER_MESSAGE}</p>}

@@ -3,7 +3,7 @@ import { useNavigate } from "react-router-dom";
 import {
   LuArrowLeft, LuScale, LuCircleAlert,
   LuCheck, LuCalendar, LuTruck, LuSearch, LuUser,
-  LuFlag,
+  LuFlag, LuTriangleAlert,
 } from "react-icons/lu";
 import { supabase } from "../../lib/supabase";
 import { useAuth } from "../../contexts/AuthContext";
@@ -35,6 +35,9 @@ export default function ContractualDeliveryForm() {
   const [reviewing, setReviewing] = useState(false);
   const [reportingIssue, setReportingIssue] = useState(false);
   const [issueSaved, setIssueSaved] = useState(false);
+  // Read-only server preview of the allocation (null = loading/unavailable).
+  const [allocPreview, setAllocPreview] = useState(null);
+  const previewReqRef = useRef(0); // ignores responses from superseded requests
 
   const gross = parseFloat(form.grossWeight) || 0;
   const tare = parseFloat(form.tareWeight) || 0;
@@ -89,7 +92,19 @@ export default function ContractualDeliveryForm() {
   function handleReview(e) {
     e.preventDefault();
     setError("");
-    if (validateForm()) setReviewing(true);
+    if (!validateForm()) return;
+    setAllocPreview(null);
+    setReviewing(true);
+    const reqId = ++previewReqRef.current;
+    // Informational only: the preview never blocks saving, and the real
+    // allocation is still made atomically by record_contractual_delivery().
+    supabase.rpc("preview_contractual_delivery", {
+      p_supplier_id: selectedSupplier.user_id,
+      p_gross_kg: gross,
+      p_tare_kg: tare,
+    }).then(({ data, error: previewErr }) => {
+      if (reqId === previewReqRef.current && !previewErr && data && !data.error) setAllocPreview(data);
+    });
   }
 
   async function confirmSubmit() {
@@ -158,6 +173,81 @@ export default function ContractualDeliveryForm() {
 
   const inputClass = `w-full min-w-0 max-w-full px-4 py-2.5 rounded-xl border border-beige-dark bg-white text-brown-dark text-sm
     placeholder-brown-light/50 focus:outline-none focus:ring-2 focus:ring-green-mid/30 focus:border-green-mid transition-all`;
+
+  const excessWarning = reviewing ? (() => {
+            if (!allocPreview) return null;
+            const net = Number(allocPreview.net_kg);
+            const allocs = allocPreview.allocations ?? [];
+            // Derived from the allocation rows so it works with or without the
+            // optional per-contract list: when a delivery overflows its first
+            // contract, that contract's allocated kg equals its remaining kg.
+            const primaryAlloc = allocs[0]?.price_type === "Negotiated" ? allocs[0] : null;
+            const primary = primaryAlloc
+              ? { contract_number: primaryAlloc.contract_number, remaining_kg: allocPreview.contracts?.[0]?.remaining_kg ?? primaryAlloc.allocated_weight_kg }
+              : null;
+            const remainingKg = primary ? Number(primary.remaining_kg) : 0;
+            const excessKg = primary ? Math.max(0, net - remainingKg) : net;
+            if (allocs.length === 0 || excessKg <= 0.001) return null;
+
+            const spot = allocs.find(a => a.price_type === "Spot");
+            const nextContracts = allocs.filter(a => a.price_type === "Negotiated" && a.contract_number !== primary?.contract_number);
+            let message;
+            if (!primary) {
+              message = "This supplier has no eligible active contract with remaining quantity. The entire delivery will be allocated at the current Spot Price.";
+            } else if (nextContracts.length > 0 && spot) {
+              message = "The excess exceeds the combined remaining quantity of all eligible active contracts. It will be allocated to the next contract(s) by earliest delivery deadline, and only the remaining excess will be allocated at the current Spot Price.";
+            } else if (nextContracts.length > 0) {
+              message = "The excess will be allocated to the supplier's next eligible active contract, following the existing contract allocation priority (earliest delivery deadline first).";
+            } else {
+              message = "The supplier has no other eligible active contract. The excess will be allocated at the current Spot Price.";
+            }
+
+            return (
+              <div className="rounded-xl border-2 border-amber-400 bg-amber-50 p-4 text-sm text-amber-900" role="alert">
+                <div className="flex items-center gap-2 font-bold">
+                  <LuTriangleAlert className="h-5 w-5 shrink-0 text-amber-600" />
+                  Excess delivery detected
+                </div>
+                <p className="mt-2">{message}</p>
+
+                <div className="mt-3 space-y-1.5 rounded-lg bg-white/70 p-3">
+                  {primary && (
+                    <div className="flex justify-between gap-3">
+                      <span>Remaining contract quantity ({primary.contract_number})</span>
+                      <span className="font-semibold">{fmtKg(remainingKg)} kg</span>
+                    </div>
+                  )}
+                  <div className="flex justify-between gap-3">
+                    <span>Entered delivery weight (net)</span>
+                    <span className="font-semibold">{fmtKg(net)} kg</span>
+                  </div>
+                  <div className="flex justify-between gap-3 border-t border-amber-200 pt-1.5">
+                    <span className="font-semibold">Estimated excess</span>
+                    <span className="font-bold text-amber-700">{fmtKg(excessKg)} kg</span>
+                  </div>
+                </div>
+
+                <p className="mt-3 text-xs font-semibold uppercase tracking-wide text-amber-700">Estimated allocation</p>
+                <ul className="mt-1 space-y-1">
+                  {allocs.map((a, idx) => (
+                    <li key={idx} className="flex items-center justify-between gap-3">
+                      <span>
+                        <span className={`mr-2 rounded-full px-2 py-0.5 text-[10px] font-bold ${a.price_type === "Spot" ? "bg-amber-200 text-amber-900" : "bg-green-pale text-green-dark"}`}>
+                          {a.price_type === "Spot" ? "Spot" : "Contract"}
+                        </span>
+                        {a.price_type === "Spot" ? "Spot Price" : a.contract_number}
+                      </span>
+                      <span className="whitespace-nowrap font-semibold">{fmtKg(a.allocated_weight_kg)} kg · ₱{fmtKg(a.price_per_kg)}/kg</span>
+                    </li>
+                  ))}
+                </ul>
+
+                <p className="mt-3 border-t border-amber-200 pt-2 text-xs">
+                  Preliminary estimate based on the net weight entered. The final accepted weight is determined after laboratory testing and any applicable moisture deduction, and the actual allocation will be based on that final weight.
+                </p>
+              </div>
+            );
+          })() : null;
 
   if (success) {
     return (
@@ -263,9 +353,10 @@ export default function ContractualDeliveryForm() {
       </form>
 
       {reviewing && <div className="fixed inset-0 z-30 flex items-center justify-center bg-brown-dark/40 p-4">
-        <div className="w-full max-w-md bg-white rounded-2xl p-6 shadow-card">
+        <div className={`w-full max-w-md max-h-[92vh] overflow-y-auto bg-white rounded-2xl p-6 shadow-card`}>
           <h3 className="text-lg font-bold text-brown-dark mb-1">Review Delivery</h3>
           <p className="text-sm text-brown-light mb-4">Confirm these weighing details before saving.</p>
+          <div className={excessWarning ? "space-y-3" : ""}>
           <div className="bg-beige rounded-xl p-4 text-sm space-y-2">
             <p className="text-brown-mid">Supplier: <span className="font-semibold text-brown-dark">{selectedSupplier?.first_name} {selectedSupplier?.last_name}</span></p>
             <p className="text-brown-mid">Delivery date: <span className="font-semibold text-brown-dark">{form.deliveryDate}</span></p>
@@ -273,8 +364,10 @@ export default function ContractualDeliveryForm() {
             <p className="text-brown-mid">Tare weight: <span className="font-semibold text-brown-dark">{fmtKg(tare)} kg</span></p>
             <p className="text-brown-mid">Net weight: <span className="font-semibold text-green-dark">{fmtKg(net)} kg</span></p>
           </div>
+          {excessWarning}
+          </div>
           <div className="flex gap-3 mt-5">
-            <button type="button" onClick={() => setReviewing(false)} disabled={submitting} className="flex-1 py-2.5 rounded-xl border border-beige-dark text-brown-mid font-semibold text-sm hover:bg-beige disabled:opacity-60">Edit</button>
+            <button type="button" onClick={() => { previewReqRef.current++; setReviewing(false); }} disabled={submitting} className="flex-1 py-2.5 rounded-xl border border-beige-dark text-brown-mid font-semibold text-sm hover:bg-beige disabled:opacity-60">Edit</button>
             <button type="button" onClick={confirmSubmit} disabled={submitting} className="flex-1 py-2.5 rounded-xl bg-green-dark text-white font-semibold text-sm hover:bg-green-dark/90 disabled:opacity-60">{submitting ? "Saving…" : "Confirm & Submit"}</button>
           </div>
         </div>

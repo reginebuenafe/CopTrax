@@ -8,6 +8,7 @@ import {
 import { supabase } from "../../lib/supabase";
 import { useAuth } from "../../contexts/AuthContext";
 import { useSensitiveSessionTimeout } from "../../hooks/useSensitiveSessionTimeout";
+import MarkPaidModal from "../../components/MarkPaidModal";
 
 const TABS = ["Ready to Pay", "Payment Batches", "Walk-In Payments"];
 
@@ -145,7 +146,8 @@ export default function PaymentsPage() {
   const [loading, setLoading] = useState(true);
   const [batchModal, setBatchModal] = useState(null);   // { supplierId, name, deliveries }
   const [releaseModal, setReleaseModal] = useState(null); // { payment }
-  useSensitiveSessionTimeout(Boolean(releaseModal));
+  const [markPaidModal, setMarkPaidModal] = useState(null); // { payment }
+  useSensitiveSessionTimeout(Boolean(releaseModal || markPaidModal));
   const [processing, setProcessing] = useState(false);
   const [toast, setToast] = useState(null);
 
@@ -174,7 +176,7 @@ export default function PaymentsPage() {
 
       supabase.from("payments").select(`
         payment_id, payment_week, total_amount, payment_status,
-        reference_number, payment_date, created_at, payment_method,
+        reference_number, payment_date, created_at, payment_method, paid_manually,
         supplier:supplier_id(first_name, last_name, bank_accounts(bank_name, account_name, account_number)),
         payment_details(
           payment_detail_id, delivery_id, gross_weight_kg, tare_weight_kg,
@@ -359,6 +361,7 @@ export default function PaymentsPage() {
         <BatchesTab
           batches={batches}
           onRelease={setReleaseModal}
+          onMarkPaid={setMarkPaidModal}
           initialFilter={initialBatchFilter}
         />
       ) : (
@@ -420,12 +423,22 @@ export default function PaymentsPage() {
             </p>
           </div>
 
-          {batchModal.deliveries.some(d => d._computed?.priceType !== "Negotiated") && (
-            <div className="flex items-start gap-2.5 bg-amber-50 border border-amber-200 rounded-xl px-4 py-3 text-sm text-amber-800 mb-4">
-              <LuCircleAlert className="w-4 h-4 shrink-0 mt-0.5" />
-              <p>Some deliveries include <strong>Spot Price</strong> allocations (excess beyond available contract capacity).</p>
-            </div>
-          )}
+          {(() => {
+            const lines = batchModal.deliveries.flatMap(d => d._computed?.allocLines ?? []);
+            const spotLines = lines.filter(l => l.priceType === "Spot");
+            if (spotLines.length === 0) return null;
+            const spotKg = spotLines.reduce((s, l) => s + l.allocFinalKg, 0);
+            const spotAmount = spotLines.reduce((s, l) => s + l.lineAmount, 0);
+            return (
+              <div className="flex items-start gap-2.5 bg-amber-50 border border-amber-200 rounded-xl px-4 py-3 text-sm text-amber-800 mb-4">
+                <LuCircleAlert className="w-4 h-4 shrink-0 mt-0.5" />
+                <p>
+                  {spotLines.length} of {lines.length} lines are paid at <strong>Spot Price</strong> (excess beyond contract capacity):{" "}
+                  {fmt3(spotKg)} kg, {peso(spotAmount)} of the {peso(lines.reduce((s, l) => s + l.lineAmount, 0))} total. Review before batching.
+                </p>
+              </div>
+            );
+          })()}
 
           <div className="flex gap-3">
             <button onClick={() => setBatchModal(null)} disabled={processing}
@@ -439,6 +452,19 @@ export default function PaymentsPage() {
             </button>
           </div>
         </Modal>
+      )}
+
+      {/* Mark as Paid (manual) Modal */}
+      {markPaidModal && (
+        <MarkPaidModal
+          payment={markPaidModal.payment}
+          onClose={() => setMarkPaidModal(null)}
+          onPaid={result => {
+            setMarkPaidModal(null);
+            showToast(`Payment marked as paid · Receipt ${result?.receipt_number ?? ""}`.trim());
+            fetchData();
+          }}
+        />
       )}
 
       {/* Release Payment Modal */}
@@ -471,8 +497,29 @@ export default function PaymentsPage() {
             </div>
           </div>
 
-          <p className="text-sm text-brown-light mb-5">
+          {(() => {
+            const sup = releaseModal.payment.supplier;
+            const bank = Array.isArray(sup?.bank_accounts) ? sup.bank_accounts[0] : sup?.bank_accounts;
+            return (
+              <div className="bg-beige rounded-xl px-4 py-3 mb-4 space-y-1.5 text-sm">
+                <p className="text-xs font-semibold uppercase tracking-wide text-brown-light">Destination account</p>
+                {bank ? (
+                  <>
+                    <p className="font-semibold text-brown-dark">{bank.bank_name} · {maskAccountNumber(bank.account_number)}</p>
+                    <p className="text-brown-light text-xs">{bank.account_name}</p>
+                  </>
+                ) : (
+                  <p className="font-semibold text-red-600">No bank account on file for this supplier.</p>
+                )}
+              </div>
+            );
+          })()}
+
+          <p className="text-sm text-brown-light mb-3">
             This will trigger a Xendit disbursement to the supplier's registered bank account and generate an e-receipt.
+          </p>
+          <p className="text-xs text-brown-light mb-5">
+            Once submitted, the payment shows as Processing until Xendit confirms it, and the transfer cannot be recalled.
           </p>
 
           <div className="flex gap-3">
@@ -756,7 +803,7 @@ function PreviewRow({ label, value }) {
 }
 
 // ── Batches Tab ───────────────────────────────────────────────────────────
-function BatchesTab({ batches, onRelease, initialFilter }) {
+function BatchesTab({ batches, onRelease, onMarkPaid, initialFilter }) {
   const BATCH_FILTERS = [
     { label: "All",        match: () => true },
     { label: "Pending",    match: b => b.payment_status === "Pending" },
@@ -847,25 +894,28 @@ function BatchesTab({ batches, onRelease, initialFilter }) {
                     {b.reference_number && (
                       <p className="text-brown-light text-xs font-mono truncate max-w-xs">Ref: {b.reference_number}</p>
                     )}
+                    {b.paid_manually && (
+                      <p className="text-brown-light text-xs">Paid manually · {b.payment_method}</p>
+                    )}
                   </div>
 
                   <div className="flex flex-row items-center justify-between gap-3 sm:flex-col sm:items-end sm:shrink-0">
                     <p className="font-bold text-brown-dark text-base">{peso(b.total_amount)}</p>
-                    {isPending && (
-                      <button
-                        onClick={() => onRelease({ payment: b })}
-                        className="mt-1 flex items-center gap-1 px-2.5 py-1 rounded-lg bg-green-dark text-white font-bold text-xs hover:bg-green-dark/90 transition-all"
-                      >
-                        <LuBanknote className="w-3 h-3" /> Release
-                      </button>
-                    )}
-                    {isFailed && (
-                      <button
-                        onClick={() => onRelease({ payment: b })}
-                        className="mt-1 flex items-center gap-1 px-2.5 py-1 rounded-lg bg-red-500 text-white font-bold text-xs hover:opacity-90 transition-all"
-                      >
-                        <LuBanknote className="w-3 h-3" /> Retry
-                      </button>
+                    {(isPending || isFailed) && (
+                      <div className="mt-1 flex items-center gap-1.5">
+                        <button
+                          onClick={() => onMarkPaid({ payment: b })}
+                          className="flex items-center gap-1 px-2.5 py-1 rounded-lg border border-green-mid/40 text-green-dark font-bold text-xs hover:bg-green-pale transition-all whitespace-nowrap"
+                        >
+                          <LuCheck className="w-3 h-3" /> Mark as Paid
+                        </button>
+                        <button
+                          onClick={() => onRelease({ payment: b })}
+                          className={`flex items-center gap-1 px-2.5 py-1 rounded-lg text-white font-bold text-xs transition-all ${isFailed ? "bg-red-500 hover:opacity-90" : "bg-green-dark hover:bg-green-dark/90"}`}
+                        >
+                          <LuBanknote className="w-3 h-3" /> {isFailed ? "Retry" : "Release"}
+                        </button>
+                      </div>
                     )}
                     {isProcessing && (
                       <p className="text-xs text-blue-500 font-semibold mt-1 whitespace-nowrap">Awaiting Xendit…</p>

@@ -9,6 +9,7 @@ import {
 import { supabase } from "../../lib/supabase";
 import { useAuth } from "../../contexts/AuthContext";
 import CreateStaffModal from "../../components/CreateStaffModal";
+import ConfirmDialog from "../../components/ConfirmDialog";
 
 function peso(n) {
   return "₱" + Number(n ?? 0).toLocaleString("en-PH", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -559,6 +560,7 @@ export default function OwnerOverview() {
   const [editing, setEditing]       = useState(false);
   const [newPrice, setNewPrice]     = useState("");
   const [saving, setSaving]         = useState(false);
+  const [spotConfirm, setSpotConfirm] = useState(null);
   const [error, setError]           = useState("");
   const [stats, setStats]           = useState(null);
   const [awaitingContracts, setAwaitingContracts] = useState({ loading: true, count: null });
@@ -742,6 +744,14 @@ export default function OwnerOverview() {
     loadAll();
   }, [user?.id]);
 
+  function requestSpotPriceChange() {
+    const val = parseFloat(newPrice);
+    if (isNaN(val) || val <= 0) { setError("Enter a valid positive price."); return; }
+    if (Number(spotPrice) === val) { setEditing(false); setNewPrice(""); setError(""); return; }
+    setError("");
+    setSpotConfirm(val);
+  }
+
   // ── existing spot-price handlers (unchanged) ────────────────────────────
   async function saveSpotPrice() {
     const val = parseFloat(newPrice);
@@ -862,7 +872,7 @@ export default function OwnerOverview() {
                     className="w-20 rounded-lg border border-white/40 bg-white px-2 py-1 text-center text-sm font-bold text-[#3E2723] focus:outline-none focus:ring-2 focus:ring-white/60"
                   />
                   <span className="text-sm text-white/80">/kg</span>
-                  <button type="button" onClick={saveSpotPrice} disabled={saving}
+                  <button type="button" onClick={requestSpotPriceChange} disabled={saving}
                     className="rounded-md p-1 text-white/85 hover:bg-white/15 hover:text-white disabled:opacity-50" aria-label="Save spot price">
                     <LuCheck className="h-4 w-4" />
                   </button>
@@ -1114,6 +1124,33 @@ export default function OwnerOverview() {
           }}
         />
       )}
+
+      <ConfirmDialog
+        open={spotConfirm !== null}
+        title="Change Spot Price?"
+        confirmLabel="Change Spot Price"
+        busy={saving}
+        onCancel={() => setSpotConfirm(null)}
+        onConfirm={async () => { await saveSpotPrice(); setSpotConfirm(null); }}
+      >
+        {spotConfirm !== null && (
+          <>
+            <p>
+              <span className="font-semibold text-brown-dark">{peso(spotPrice)}</span>
+              {" → "}
+              <span className="font-semibold text-brown-dark">{peso(spotConfirm)}</span> per kg
+            </p>
+            {Number(spotPrice) > 0 && Math.abs(spotConfirm - Number(spotPrice)) / Number(spotPrice) > 0.1 && (
+              <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                This is a change of more than 10%. Please double-check the amount.
+              </p>
+            )}
+            <p className="text-xs">
+              Applies immediately to Walk-in and Non-Contract (Spot) payments and sets the AI negotiator's price limit for all suppliers. Already-created payments are not changed.
+            </p>
+          </>
+        )}
+      </ConfirmDialog>
 
       {/* Toast */}
       {toast && (

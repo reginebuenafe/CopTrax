@@ -26,6 +26,7 @@ import { FirstTimePricingNotice, SpotPriceBasis } from "../../components/FirstTi
 import { FIRST_TIME_OFFER_MESSAGE, FIRST_TIME_COUNTER_MESSAGE } from "../../utils/supplierPricing";
 import { useChatEntryScroll } from "../../hooks/useChatEntryScroll";
 
+import ConfirmDialog from "../../components/ConfirmDialog";
 // Hard cap on a single chat message's length — matches the DB check
 // constraint added for defense-in-depth (see migration 20260917000064).
 const MAX_MESSAGE_LENGTH = 2000;
@@ -224,6 +225,7 @@ export default function SupplierChatLayout() {
     conversationId, user, profile, aiSenderId: currentConv?.business_owner_id,
   });
   const [proposalActing, setProposalActing] = useState(false);
+  const [declineTarget, setDeclineTarget] = useState(null);
   const {
     modalState: proposalModalState,
     openPropose: persistOpenPropose,
@@ -648,14 +650,26 @@ export default function SupplierChatLayout() {
                     <ProposalHistoryLine {...item.history} />
                     {item.decision && <ProposalHistoryLine {...item.decision} />}
                     {item.data.proposal_id === latestProposal?.proposal_id && (
+                      <>
                       <ProposalCard
                         proposal={latestProposal}
                         pricing={pricing}
                         submittedByMe={latestSubmittedBySupplier}
                         onAccept={proposalActing ? null : () => acceptCounter(latestProposal)}
-                        onReject={proposalActing ? null : () => rejectProposal(latestProposal)}
+                        onReject={proposalActing ? null : () => setDeclineTarget(latestProposal)}
                         onCounter={proposalActing ? null : () => openCounter(latestProposal)}
                       />
+                      <ConfirmDialog
+                        open={!!declineTarget && declineTarget.proposal_id === latestProposal?.proposal_id}
+                        title="Decline this offer?"
+                        confirmLabel="Decline"
+                        tone="danger"
+                        onCancel={() => setDeclineTarget(null)}
+                        onConfirm={() => { const p = declineTarget; setDeclineTarget(null); rejectProposal(p); }}
+                      >
+                        <p>Declining ends this negotiation for good. A new proposal would have to be started to continue.</p>
+                      </ConfirmDialog>
+                      </>
                     )}
                   </div>
                 );

@@ -8,6 +8,7 @@ import {
 } from "react-icons/lu";
 import { useAuth } from "../../contexts/AuthContext";
 import NotificationBell from "../../components/NotificationBell";
+import ConfirmDialog from "../../components/ConfirmDialog";
 import BrandLogo from "../../components/BrandLogo";
 import { supabase } from "../../lib/supabase";
 import { BUSINESS_OWNER_PRESENCE_CHANNEL } from "../../utils/presenceChannels";
@@ -157,6 +158,7 @@ export default function OwnerLayout() {
   const [aiFaqGlobal, setAiFaqGlobal]   = useState(false);
   const [aiFaqSaving, setAiFaqSaving]   = useState(false);
   const [aiMenuOpen, setAiMenuOpen]     = useState(false);
+  const [aiConfirmOpen, setAiConfirmOpen] = useState(false);
   const aiMenuRef = useRef(null);
 
   useEffect(() => {
@@ -344,7 +346,12 @@ export default function OwnerLayout() {
           </button>
           <div className="flex-1" />
 
-          {/* ── AI Features button + dropdown ── */}
+          {aiAutoGlobal && (
+            <span className="hidden items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 text-[10px] font-bold text-amber-800 md:inline-flex"
+              title="The AI accepts offers up to Spot + rating premium and sends contracts without your review.">
+              <LuBot className="h-3 w-3" /> AI auto-negotiation is ON
+            </span>
+          )}
           <div className="relative" ref={aiMenuRef}>
             <button
               onClick={() => setAiMenuOpen(o => !o)}
@@ -386,7 +393,7 @@ export default function OwnerLayout() {
                       </p>
                     </div>
                     <button
-                      onClick={toggleAiAutoGlobal}
+                      onClick={aiAutoGlobal ? toggleAiAutoGlobal : () => { setAiMenuOpen(false); setAiConfirmOpen(true); }}
                       disabled={aiSaving}
                       className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors duration-200 focus:outline-none disabled:opacity-60 ${
                         aiAutoGlobal ? "bg-green-mid" : "bg-beige-dark"
@@ -509,6 +516,17 @@ export default function OwnerLayout() {
         <main className="min-w-0 flex-1 px-3 pb-5 pt-[76px] sm:px-6 sm:pb-6 lg:px-8 lg:pb-8 lg:pt-[84px]">
           <Outlet />
         </main>
+        <ConfirmDialog
+          open={aiConfirmOpen}
+          title="Turn on AI Auto-Negotiate?"
+          confirmLabel="Turn On"
+          busy={aiSaving}
+          onCancel={() => setAiConfirmOpen(false)}
+          onConfirm={async () => { await toggleAiAutoGlobal(); setAiConfirmOpen(false); }}
+        >
+          <p>The AI will automatically accept supplier offers up to the Spot Price plus the rating premium, and send contracts without your review.</p>
+          <p className="text-xs">Offers above that price still receive a counteroffer. You can turn this off at any time.</p>
+        </ConfirmDialog>
       </div>
     </div>
   );

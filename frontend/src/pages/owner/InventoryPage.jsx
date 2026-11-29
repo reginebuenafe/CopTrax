@@ -591,6 +591,10 @@ function RecordSaleModal({ currentStockKg, onClose, onRecorded }) {
               </div>
             </div>
 
+            <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+              Recorded sales cannot be edited or deleted after confirmation.
+            </p>
+
             <div className="flex gap-3">
               <button type="button" onClick={() => { setError(""); setStep("form"); }} disabled={submitting}
                 className="flex-1 flex items-center justify-center gap-2 py-3 rounded-xl border border-beige-dark text-brown-mid font-semibold text-sm hover:bg-beige transition-all disabled:opacity-50">
