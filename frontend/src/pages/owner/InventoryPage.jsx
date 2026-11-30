@@ -463,10 +463,14 @@ function RecordSaleModal({ currentStockKg, onClose, onRecorded }) {
   const [step, setStep] = useState("form"); // "form" | "review"
   const [dateSold, setDateSold] = useState(todayStr);
   const [weightInput, setWeightInput] = useState("");
+  const [priceInput, setPriceInput] = useState("");
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
   const weightKg = Number(weightInput);
+  const pricePerKg = Number(priceInput);
+  const saleAmount = weightKg * pricePerKg;
+  const hasSaleAmount = weightKg > 0 && pricePerKg > 0 && Number.isFinite(saleAmount);
   const remainingAfterSaleKg = currentStockKg - weightKg;
 
   function validateForm() {
@@ -476,6 +480,8 @@ function RecordSaleModal({ currentStockKg, onClose, onRecorded }) {
     if (weightKg > currentStockKg) {
       return `Sale weight exceeds available Bodega Stock (${fmt3(currentStockKg)} kg).`;
     }
+    if (priceInput === "" || !Number.isFinite(pricePerKg)) return "Please enter the price per kg.";
+    if (pricePerKg <= 0) return "Price per kg must be greater than 0.";
     return "";
   }
 
@@ -499,6 +505,7 @@ function RecordSaleModal({ currentStockKg, onClose, onRecorded }) {
     const { error: rpcError } = await supabase.rpc("record_copra_sale", {
       p_date_sold: dateSold,
       p_net_weight_kg: Math.round(weightKg * 100) / 100,
+      p_selling_price_per_kg: pricePerKg,
     });
 
     if (rpcError) {
@@ -549,15 +556,30 @@ function RecordSaleModal({ currentStockKg, onClose, onRecorded }) {
                 className="w-full px-3.5 py-2.5 rounded-xl border border-beige-dark bg-white text-sm text-brown-dark
                   focus:outline-none focus:ring-2 focus:ring-green-mid/30 focus:border-green-mid transition-all" />
             </div>
-            <div>
-              <label className="block text-sm font-medium text-brown-dark mb-1.5">
-                Net Weight (kg) <span className="text-red-500">*</span>
-              </label>
-              <input type="number" required min="0.01" step="0.01" placeholder="e.g. 1500.00"
-                value={weightInput} onChange={e => setWeightInput(e.target.value)}
-                className="w-full px-3.5 py-2.5 rounded-xl border border-beige-dark bg-white text-sm text-brown-dark
-                  focus:outline-none focus:ring-2 focus:ring-green-mid/30 focus:border-green-mid transition-all" />
-              <p className="text-xs text-brown-light mt-1.5">Available Bodega Stock: {fmt3(currentStockKg)} kg</p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="min-w-0">
+                <label htmlFor="copra-sale-weight" className="block text-sm font-medium text-brown-dark mb-1.5">
+                  Net Weight (kg) <span className="text-red-500">*</span>
+                </label>
+                <input id="copra-sale-weight" type="number" required min="0.01" step="0.01" placeholder="e.g. 1500.00"
+                  value={weightInput} onChange={e => setWeightInput(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-beige-dark bg-white text-sm text-brown-dark
+                    focus:outline-none focus:ring-2 focus:ring-green-mid/30 focus:border-green-mid transition-all" />
+                <p className="text-xs text-brown-light mt-1.5 whitespace-nowrap">Available Bodega Stock: {fmt3(currentStockKg)} kg</p>
+              </div>
+              <div className="min-w-0">
+                <label htmlFor="copra-sale-price" className="block text-sm font-medium text-brown-dark mb-1.5">
+                  Price per kg (₱) <span className="text-red-500">*</span>
+                </label>
+                <input id="copra-sale-price" type="number" required min="0.01" step="0.01" placeholder="e.g. 50.00"
+                  value={priceInput} onChange={e => setPriceInput(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-beige-dark bg-white text-sm text-brown-dark
+                    focus:outline-none focus:ring-2 focus:ring-green-mid/30 focus:border-green-mid transition-all" />
+              </div>
+            </div>
+            <div className="flex justify-between items-center bg-beige rounded-xl px-4 py-3 text-sm" aria-live="polite">
+              <span className="text-brown-light">Total Sale Amount</span>
+              <span className="font-bold text-green-dark">{hasSaleAmount ? `₱${fmt3(saleAmount)}` : "—"}</span>
             </div>
             <div className="flex gap-3 pt-1">
               <button type="button" onClick={onClose}
@@ -580,6 +602,14 @@ function RecordSaleModal({ currentStockKg, onClose, onRecorded }) {
               <div className="flex justify-between items-center px-4 py-3">
                 <span className="text-brown-light">Net Weight</span>
                 <span className="font-semibold text-brown-dark">{fmt3(weightKg)} kg</span>
+              </div>
+              <div className="flex justify-between items-center px-4 py-3">
+                <span className="text-brown-light">Price per kg</span>
+                <span className="font-semibold text-brown-dark">₱{fmt3(pricePerKg)}</span>
+              </div>
+              <div className="flex justify-between items-center px-4 py-3">
+                <span className="text-brown-light">Total Sale Amount</span>
+                <span className="font-bold text-green-dark">₱{fmt3(saleAmount)}</span>
               </div>
               <div className="flex justify-between items-center px-4 py-3">
                 <span className="text-brown-light">Current Bodega Stock</span>

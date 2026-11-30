@@ -201,7 +201,7 @@ async function fetchRatings(from, to) {
 async function fetchCopraSales(from, to) {
   const q = supabase
     .from("copra_sales")
-    .select("copra_sale_id, date_sold, net_weight_kg")
+    .select("copra_sale_id, date_sold, net_weight_kg, selling_price_per_kg")
     .order("date_sold", { ascending: false });
   if (from) q.gte("date_sold", from);
   if (to)   q.lte("date_sold", to);
@@ -459,6 +459,7 @@ const RATINGS_COLUMNS = [
 const COPRA_SALES_COLUMNS = [
   dateCol("Date Sold", r => r.date_sold),
   number2Col("Volume Sold (kg)", r => r.net_weight_kg),
+  currencyCol("Price per kg", r => r.selling_price_per_kg),
 ];
 
 const REPORT_COLUMNS = {
@@ -527,7 +528,16 @@ function inventoryTotalsLines(allRows, deliveryTypeFilter) {
 // ── Copra Sales Report totals ─────────────────────────────────────────────────
 function copraSalesTotalsLines(rows) {
   const totalKg = rows.reduce((s, r) => s + (Number(r.net_weight_kg) || 0), 0);
-  return [`Total Volume Sold: ${totalKg.toLocaleString("en-PH", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} kg`];
+  const pricedSales = rows.filter(r => Number(r.selling_price_per_kg) > 0 && Number.isFinite(Number(r.selling_price_per_kg)));
+  const totalSalesCents = pricedSales.reduce((sum, r) => sum + Math.round(
+    (Number(r.net_weight_kg) * Number(r.selling_price_per_kg) + Number.EPSILON) * 100
+  ), 0);
+  const unpricedCount = rows.length - pricedSales.length;
+  return [
+    `Total Volume Sold: ${totalKg.toLocaleString("en-PH", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} kg`,
+    `Total Sales Value${unpricedCount ? " (priced sales only)" : ""}: ${peso(totalSalesCents / 100)}`,
+    ...(unpricedCount ? [`Sales without a recorded price: ${unpricedCount}`] : []),
+  ];
 }
 
 // ── On-screen preview table (shared renderer for all 5 reports) ─────────────
@@ -723,7 +733,7 @@ async function exportPDF(reportId, reportLabel, rows, filterDescription, totalsL
     doc.setFontSize(9.5);
     doc.setTextColor(46, 91, 28);
     totalsLines.forEach(line => {
-      doc.text(line, margin, y);
+      doc.text(line.replaceAll("₱", "PHP "), margin, y);
       y += 6;
     });
   }
