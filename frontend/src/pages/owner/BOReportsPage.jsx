@@ -528,15 +528,8 @@ function inventoryTotalsLines(allRows, deliveryTypeFilter) {
 // ── Copra Sales Report totals ─────────────────────────────────────────────────
 function copraSalesTotalsLines(rows) {
   const totalKg = rows.reduce((s, r) => s + (Number(r.net_weight_kg) || 0), 0);
-  const pricedSales = rows.filter(r => Number(r.selling_price_per_kg) > 0 && Number.isFinite(Number(r.selling_price_per_kg)));
-  const totalSalesCents = pricedSales.reduce((sum, r) => sum + Math.round(
-    (Number(r.net_weight_kg) * Number(r.selling_price_per_kg) + Number.EPSILON) * 100
-  ), 0);
-  const unpricedCount = rows.length - pricedSales.length;
   return [
     `Total Volume Sold: ${totalKg.toLocaleString("en-PH", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} kg`,
-    `Total Sales Value${unpricedCount ? " (priced sales only)" : ""}: ${peso(totalSalesCents / 100)}`,
-    ...(unpricedCount ? [`Sales without a recorded price: ${unpricedCount}`] : []),
   ];
 }
 

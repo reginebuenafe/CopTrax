@@ -469,8 +469,6 @@ function RecordSaleModal({ currentStockKg, onClose, onRecorded }) {
 
   const weightKg = Number(weightInput);
   const pricePerKg = Number(priceInput);
-  const saleAmount = weightKg * pricePerKg;
-  const hasSaleAmount = weightKg > 0 && pricePerKg > 0 && Number.isFinite(saleAmount);
   const remainingAfterSaleKg = currentStockKg - weightKg;
 
   function validateForm() {
@@ -577,10 +575,6 @@ function RecordSaleModal({ currentStockKg, onClose, onRecorded }) {
                     focus:outline-none focus:ring-2 focus:ring-green-mid/30 focus:border-green-mid transition-all" />
               </div>
             </div>
-            <div className="flex justify-between items-center bg-beige rounded-xl px-4 py-3 text-sm" aria-live="polite">
-              <span className="text-brown-light">Total Sale Amount</span>
-              <span className="font-bold text-green-dark">{hasSaleAmount ? `₱${fmt3(saleAmount)}` : "—"}</span>
-            </div>
             <div className="flex gap-3 pt-1">
               <button type="button" onClick={onClose}
                 className="flex-1 py-3 rounded-xl border border-beige-dark text-brown-mid font-semibold text-sm hover:bg-beige transition-all">
@@ -606,10 +600,6 @@ function RecordSaleModal({ currentStockKg, onClose, onRecorded }) {
               <div className="flex justify-between items-center px-4 py-3">
                 <span className="text-brown-light">Price per kg</span>
                 <span className="font-semibold text-brown-dark">₱{fmt3(pricePerKg)}</span>
-              </div>
-              <div className="flex justify-between items-center px-4 py-3">
-                <span className="text-brown-light">Total Sale Amount</span>
-                <span className="font-bold text-green-dark">₱{fmt3(saleAmount)}</span>
               </div>
               <div className="flex justify-between items-center px-4 py-3">
                 <span className="text-brown-light">Current Bodega Stock</span>
