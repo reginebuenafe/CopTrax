@@ -1,12 +1,12 @@
 import { createElement, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
+  LuTriangleAlert,
   LuArrowLeft, LuArrowUpDown, LuCalendar, LuCheck, LuCircleAlert, LuCircleCheck, LuEye,
   LuFileText, LuLoader, LuPackage, LuRefreshCw, LuScale, LuSearch, LuTrash2, LuTruck, LuUser, LuX,
 } from "react-icons/lu";
 import { supabase } from "../../lib/supabase";
 import { useAuth } from "../../contexts/AuthContext";
-import ConfirmDialog from "../../components/ConfirmDialog";
 
 function fmtDate(value, includeTime = false) {
   if (!value) return "—";
@@ -453,7 +453,8 @@ function CorrectionModal({ issue, currentValue, onClose, onApplied }) {
   const [value, setValue] = useState(currentValue != null ? String(currentValue) : "");
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
-  const [sureOpen, setSureOpen] = useState(false);
+  // Business Owner override of a Rejected delivery's MC (Accepted afterwards).
+  const reversing = !isWeight && issue.delivery?.delivery_status === "Rejected";
 
   const correctedValue = Number(value);
 
@@ -477,10 +478,10 @@ function CorrectionModal({ issue, currentValue, onClose, onApplied }) {
     setSubmitting(true);
     setError("");
 
-    const { error: rpcError } = await supabase.rpc("apply_delivery_correction", {
-      p_issue_report_id: issue.issue_report_id,
-      p_corrected_value: correctedValue,
-    });
+    const { error: rpcError } = await supabase.rpc(
+      reversing ? "apply_delivery_correction_reverse_rejection" : "apply_delivery_correction",
+      { p_issue_report_id: issue.issue_report_id, p_corrected_value: correctedValue },
+    );
 
     if (rpcError) {
       setError(rpcError.message ?? "Failed to apply correction. Please try again.");
@@ -553,12 +554,28 @@ function CorrectionModal({ issue, currentValue, onClose, onApplied }) {
               </div>
             </div>
 
+            {reversing && (
+              <div className="flex items-start gap-2.5 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+                <LuCircleAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                <p className="text-amber-900">
+                  This delivery is currently <strong>Rejected</strong>. As Business Owner you are overriding the Lab assessment: the delivery becomes Accepted, its contract allocation and Bodega inventory are created, it becomes payable, and the Supplier is notified.
+                </p>
+              </div>
+            )}
+
+            <div role="alert" className="flex items-start gap-2.5 rounded-xl border-2 border-amber-400 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+              <LuTriangleAlert className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
+              <p className="text-amber-900">
+                <strong>Warning:</strong> This action cannot be undone. Once confirmed, the correction will be applied to the delivery record and may affect related transactions. Please review the updated information carefully before proceeding.
+              </p>
+            </div>
+
             <div className="flex gap-3">
               <button type="button" onClick={() => setStep("form")} disabled={submitting}
                 className="flex-1 flex items-center justify-center gap-2 py-3 rounded-xl border border-beige-dark text-brown-mid font-semibold text-sm hover:bg-beige transition-all disabled:opacity-50">
                 <LuArrowLeft className="w-4 h-4" /> Cancel
               </button>
-              <button type="button" onClick={() => setSureOpen(true)} disabled={submitting}
+              <button type="button" onClick={handleConfirm} disabled={submitting}
                 className="flex-1 flex items-center justify-center gap-2 py-3 rounded-xl bg-green-dark text-white font-bold text-sm hover:bg-green-dark/90 transition-all disabled:opacity-60">
                 {submitting && <LuLoader className="w-4 h-4 animate-spin" />}
                 Confirm Correction
@@ -568,20 +585,6 @@ function CorrectionModal({ issue, currentValue, onClose, onApplied }) {
         )}
       </div>
 
-      <ConfirmDialog
-        open={sureOpen}
-        title="Are you sure you want to correct this?"
-        confirmLabel="Yes, apply correction"
-        tone="danger"
-        busy={submitting}
-        onCancel={() => setSureOpen(false)}
-        onConfirm={async () => { await handleConfirm(); setSureOpen(false); }}
-      >
-        <p>
-          The recorded {isWeight ? "weight" : "MC"} will change from {fmt2(currentValue)} {unit} to {fmt2(correctedValue)} {unit}. Allocations, inventory and any unpaid payment will be recalculated.
-        </p>
-        <p className="font-semibold text-red-600">This cannot be undone.</p>
-      </ConfirmDialog>
     </div>
   );
 }
@@ -595,7 +598,6 @@ function CorrectionModal({ issue, currentValue, onClose, onApplied }) {
 // calls apply_weight_correction() (which reuses the existing Final-Weight
 // recalculation engine) and marks the issue Resolved.
 function WeightCorrectionModal({ issue, onClose, onApplied, onPreviewPhoto }) {
-  const [sureOpen, setSureOpen] = useState(false);
   const delivery = issue.delivery;
   const isContractual = delivery?.delivery_source === "Contract-based";
   const latestRecord = useMemo(() => {
@@ -857,12 +859,19 @@ function WeightCorrectionModal({ issue, onClose, onApplied, onPreviewPhoto }) {
               })}
             </div>
 
+            <div role="alert" className="flex items-start gap-2.5 rounded-xl border-2 border-amber-400 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+              <LuTriangleAlert className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
+              <p className="text-amber-900">
+                <strong>Warning:</strong> This action cannot be undone. Once confirmed, the correction will be applied to the delivery record and may affect related transactions. Please review the updated information carefully before proceeding.
+              </p>
+            </div>
+
             <div className="flex gap-3">
               <button type="button" onClick={() => setStep("form")} disabled={submitting}
                 className="flex-1 flex items-center justify-center gap-2 py-3 rounded-xl border border-beige-dark text-brown-mid font-semibold text-sm hover:bg-beige transition-all disabled:opacity-50">
                 <LuArrowLeft className="w-4 h-4" /> Back
               </button>
-              <button type="button" onClick={() => setSureOpen(true)} disabled={submitting}
+              <button type="button" onClick={handleConfirm} disabled={submitting}
                 className="flex-1 flex items-center justify-center gap-2 py-3 rounded-xl bg-green-dark text-white font-bold text-sm hover:bg-green-dark/90 transition-all disabled:opacity-60">
                 {submitting && <LuLoader className="w-4 h-4 animate-spin" />}
                 Confirm Correction
@@ -872,18 +881,6 @@ function WeightCorrectionModal({ issue, onClose, onApplied, onPreviewPhoto }) {
         )}
       </div>
 
-      <ConfirmDialog
-        open={sureOpen}
-        title="Are you sure you want to correct this?"
-        confirmLabel="Yes, apply correction"
-        tone="danger"
-        busy={submitting}
-        onCancel={() => setSureOpen(false)}
-        onConfirm={async () => { await handleConfirm(); setSureOpen(false); }}
-      >
-        <p>The delivery's weighing details will be replaced with the corrected values. Allocations, inventory and any unpaid payment will be recalculated.</p>
-        <p className="font-semibold text-red-600">This cannot be undone.</p>
-      </ConfirmDialog>
     </div>
   );
 }
