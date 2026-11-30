@@ -135,9 +135,11 @@ export function AuthProvider({ children }) {
       } else {
         const userId = loadedUserIdRef.current;
         const reason = endReasonRef.current || (userId && readSessionEnd(userId)) || "expired";
-        if (event === "SIGNED_OUT") {
-          setSessionExpired(wasAuthenticatedRef.current && reason !== "manual");
-          setSessionEndReason(wasAuthenticatedRef.current ? reason : null);
+        // The login page may sign out again after redirecting. Preserve the
+        // reason recorded by the first event when that duplicate arrives.
+        if (event === "SIGNED_OUT" && wasAuthenticatedRef.current) {
+          setSessionExpired(reason !== "manual");
+          setSessionEndReason(reason);
         }
         idleRef.current?.clear();
         idleRef.current = null;
