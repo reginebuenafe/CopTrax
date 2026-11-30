@@ -19,7 +19,7 @@ function batchReference(payment) {
 }
 
 /**
- * MarkPaidModal — records a contractual payment batch that was paid outside
+ * MarkPaidModal: records a contractual payment batch that was paid outside
  * Xendit. Nothing is saved until the final "Confirm Payment" dialog; the
  * server RPC (mark_payment_paid_manually) re-validates everything and never
  * calls Xendit.
@@ -83,7 +83,7 @@ export default function MarkPaidModal({ payment, onClose, onPaid }) {
         return;
       }
       setReference(data.cheque_number);
-      const notes = ["Detected cheque number — please verify it against the cheque."];
+      const notes = ["Detected cheque number. Please verify it against the cheque."];
       const detectedAmount = Number(data.amount);
       if (data.amount && Number.isFinite(detectedAmount) && Math.abs(detectedAmount - total) > 0.005) {
         notes.push(`The cheque amount read (${peso(detectedAmount)}) differs from the batch total (${peso(total)}).`);

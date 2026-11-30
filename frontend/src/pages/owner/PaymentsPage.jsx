@@ -3,12 +3,13 @@ import { useSearchParams } from "react-router-dom";
 import {
   LuWallet, LuCheck, LuClock, LuCircleAlert, LuChevronDown,
   LuReceipt, LuX, LuLoader, LuPackage, LuBanknote, LuTruck,
-  LuChevronLeft, LuChevronRight, LuDownload, LuPrinter,
+  LuChevronLeft, LuChevronRight, LuDownload, LuPrinter, LuTriangleAlert,
 } from "react-icons/lu";
 import { supabase } from "../../lib/supabase";
 import { useAuth } from "../../contexts/AuthContext";
 import { useSensitiveSessionTimeout } from "../../hooks/useSensitiveSessionTimeout";
 import MarkPaidModal from "../../components/MarkPaidModal";
+import ConfirmDialog from "../../components/ConfirmDialog";
 
 const TABS = ["Ready to Pay", "Payment Batches", "Walk-In Payments"];
 
@@ -440,6 +441,11 @@ export default function PaymentsPage() {
             );
           })()}
 
+          <div role="alert" className="flex items-start gap-2.5 rounded-xl border-2 border-amber-400 bg-amber-50 px-4 py-3 text-sm text-amber-900 mb-4">
+            <LuTriangleAlert className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
+            <p className="text-amber-900"><strong>Warning:</strong> Once created, this payment batch cannot be undone or edited. The amounts are locked in from the delivery records. Please review the lines and total carefully before proceeding.</p>
+          </div>
+
           <div className="flex gap-3">
             <button onClick={() => setBatchModal(null)} disabled={processing}
               className="flex-1 py-3 rounded-xl border border-beige-dark text-brown-mid font-semibold text-sm hover:bg-beige transition-all">
@@ -518,9 +524,14 @@ export default function PaymentsPage() {
           <p className="text-sm text-brown-light mb-3">
             This will trigger a Xendit disbursement to the supplier's registered bank account and generate an e-receipt.
           </p>
-          <p className="text-xs text-brown-light mb-5">
-            Once submitted, the payment shows as Processing until Xendit confirms it, and the transfer cannot be recalled.
+          <p className="text-xs text-brown-light mb-4">
+            Once submitted, the payment shows as Processing until Xendit confirms it.
           </p>
+
+          <div role="alert" className="flex items-start gap-2.5 rounded-xl border-2 border-amber-400 bg-amber-50 px-4 py-3 text-sm text-amber-900 mb-4">
+            <LuTriangleAlert className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
+            <p className="text-amber-900"><><strong>Warning:</strong> This will send {peso(releaseModal.payment.total_amount)} to the supplier through Xendit and cannot be recalled. Please confirm the bank details and amount before proceeding.{releaseModal.payment.payment_status === "Failed" && " A previous attempt failed. Confirm it did not reach the supplier's account before retrying."}</></p>
+          </div>
 
           <div className="flex gap-3">
             <button onClick={() => setReleaseModal(null)} disabled={processing}
@@ -1175,6 +1186,7 @@ export function BatchReceiptModal({ batch: b, onClose }) {
 
 function WalkinPaymentsTab({ deliveries, spotPrice, user, profile, onRefresh, onToast }) {
   const [marking, setMarking]           = useState(null);
+  const [confirmWalkin, setConfirmWalkin] = useState(null);
   const [receiptData, setReceiptData]   = useState(null);
   const [walkinFilter, setWalkinFilter] = useState("Pending");
 
@@ -1256,13 +1268,34 @@ function WalkinPaymentsTab({ deliveries, spotPrice, user, profile, onRefresh, on
                 d={d}
                 spotPrice={spotPrice}
                 marking={marking}
-                onMark={markAsPaid}
+                onMark={setConfirmWalkin}
                 onPrintReceipt={setReceiptData}
               />
             ))}
           </div>
         )}
       </div>
+
+      <ConfirmDialog
+        open={Boolean(confirmWalkin)}
+        prominentIcon
+        title="Are you sure you want to mark this Walk-in payment as paid?"
+        confirmLabel="Confirm Payment"
+        busy={marking !== null}
+        onCancel={() => setConfirmWalkin(null)}
+        onConfirm={async () => { const d = confirmWalkin; await markAsPaid(d); setConfirmWalkin(null); }}
+      >
+        {confirmWalkin && (
+          <>
+            <p>Please make sure the payment has already been handed over to the seller. This cannot be undone.</p>
+            <div className="space-y-1.5 rounded-xl bg-beige px-4 py-3 text-sm">
+              <div className="flex justify-between gap-3"><span className="text-brown-light">Seller</span><span className="text-right font-semibold text-brown-dark">{`${confirmWalkin.walkin_supplier?.first_name ?? ""} ${confirmWalkin.walkin_supplier?.last_name ?? ""}`.trim() || "Unknown"}</span></div>
+              <div className="flex justify-between gap-3"><span className="text-brown-light">Delivery date</span><span className="font-semibold text-brown-dark">{fmtDate(confirmWalkin.delivery_date)}</span></div>
+              <div className="flex justify-between gap-3"><span className="text-brown-light">Amount</span><span className="font-bold text-green-dark">{peso(confirmWalkin.walkin_amount_paid ?? 0)}</span></div>
+            </div>
+          </>
+        )}
+      </ConfirmDialog>
 
       {receiptData && (
         <WalkinReceiptModal
