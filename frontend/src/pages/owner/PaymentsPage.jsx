@@ -9,7 +9,8 @@ import { supabase } from "../../lib/supabase";
 import { useAuth } from "../../contexts/AuthContext";
 import { useSensitiveSessionTimeout } from "../../hooks/useSensitiveSessionTimeout";
 import MarkPaidModal from "../../components/MarkPaidModal";
-import ConfirmDialog from "../../components/ConfirmDialog";
+import ManualPaymentDetails from "../../components/ManualPaymentDetails";
+import { CHEQUE_NOTICE, getManualRecord } from "../../utils/manualPayment";
 
 const TABS = ["Ready to Pay", "Payment Batches", "Walk-In Payments"];
 
@@ -213,9 +214,26 @@ export default function PaymentsPage() {
       _paymentWeek: getPaymentFriday(d.created_at),
     })).filter(d => d._computed !== null);
 
+    // Manual-payment details are loaded separately so a failure here can
+    // never hide the batches themselves.
+    const manualRes = await supabase.from("payment_manual_records").select(`record_id, payment_id, delivery_id, payment_method, actual_payment_date, amount_paid, reference_number, payer_name, received_by, issuing_bank, payee_name, cheque_date, sending_bank, receiving_bank, account_holder, account_last4, remarks, proof_path, duplicate_override, override_justification, recorded_at, recorder:recorded_by(first_name, last_name)`);
+    const manualByPayment = new Map();
+    const manualByDelivery = new Map();
+    for (const r of manualRes.data ?? []) {
+      if (r.payment_id) manualByPayment.set(r.payment_id, r);
+      if (r.delivery_id) manualByDelivery.set(r.delivery_id, r);
+    }
+    if (manualRes.error) console.error("Manual payment details unavailable:", manualRes.error.message);
+    if (batchesRes.error) console.error("Payment batches failed to load:", batchesRes.error.message);
+    if (walkinRes.error) console.error("Walk-in payments failed to load:", walkinRes.error.message);
+
     setReadyDeliveries(enriched);
-    setBatches(batchesRes.data ?? []);
-    setWalkinDeliveries(walkinRes.data ?? []);
+    setBatches((batchesRes.data ?? []).map(b => ({
+      ...b,
+      payment_manual_records: manualByPayment.has(b.payment_id) ? [manualByPayment.get(b.payment_id)] : [],
+      _manualLoadFailed: Boolean(manualRes.error),
+    })));
+    setWalkinDeliveries((walkinRes.data ?? []).map(d => ({ ...d, payment_manual_records: manualByDelivery.has(d.delivery_id) ? [manualByDelivery.get(d.delivery_id)] : [] })));
     setLoading(false);
   }, []);
 
@@ -369,7 +387,6 @@ export default function PaymentsPage() {
         <WalkinPaymentsTab
           deliveries={walkinDeliveries}
           spotPrice={spotPrice}
-          user={user}
           profile={profile}
           onRefresh={fetchData}
           onToast={showToast}
@@ -464,6 +481,7 @@ export default function PaymentsPage() {
       {markPaidModal && (
         <MarkPaidModal
           payment={markPaidModal.payment}
+          walkin={markPaidModal.walkin}
           onClose={() => setMarkPaidModal(null)}
           onPaid={result => {
             setMarkPaidModal(null);
@@ -906,7 +924,7 @@ function BatchesTab({ batches, onRelease, onMarkPaid, initialFilter }) {
                       <p className="text-brown-light text-xs font-mono truncate max-w-xs">Ref: {b.reference_number}</p>
                     )}
                     {b.paid_manually && (
-                      <p className="text-brown-light text-xs">Paid manually · {b.payment_method}</p>
+                      <p className="text-xs"><span className="inline-block rounded-full bg-amber-50 px-1.5 py-0.5 font-semibold text-amber-800">Manual / External</span> <span className="text-brown-light">{b.payment_method}{getManualRecord(b)?.actual_payment_date ? ` · paid ${fmtDate(getManualRecord(b).actual_payment_date)}` : ""}</span></p>
                     )}
                   </div>
 
@@ -941,6 +959,26 @@ function BatchesTab({ batches, onRelease, onMarkPaid, initialFilter }) {
                     )}
                   </div>
                 </div>
+
+                {b.paid_manually && (
+                  <details className="group border-t border-beige-dark/10">
+                    <summary className="px-4 py-2 text-xs text-brown-light cursor-pointer hover:text-brown-mid select-none flex items-center gap-1">
+                      <LuChevronDown className="w-3 h-3 group-open:rotate-180 transition-transform shrink-0" />
+                      View manual payment details
+                    </summary>
+                    <div className="pb-3 px-4">
+                      {getManualRecord(b) ? (
+                        <ManualPaymentDetails record={getManualRecord(b)} />
+                      ) : (
+                        <p className="rounded-xl bg-beige px-3 py-3 text-xs text-brown-mid">
+                          {b._manualLoadFailed
+                            ? "The detailed payment record could not be loaded. Please refresh; if this continues, make sure the latest database migration has been applied."
+                            : `This payment was marked as paid (${b.payment_method}${b.reference_number ? `, ref ${b.reference_number}` : ""}) before detailed tracking was introduced, so no proof of payment or additional details were recorded for it.`}
+                        </p>
+                      )}
+                    </div>
+                  </details>
+                )}
 
                 {/* Collapsible breakdown */}
                 <details className="group border-t border-beige-dark/10">
@@ -1123,6 +1161,18 @@ export function BatchReceiptModal({ batch: b, onClose }) {
             {b.reference_number && (
               <div className="flex justify-between gap-2"><span className="text-brown-light shrink-0">Ref</span><span className="text-brown-mid text-right break-all" style={{ fontSize: "10px" }}>{b.reference_number}</span></div>
             )}
+            {b.paid_manually && (
+              <>
+                <div className="flex justify-between"><span className="text-brown-light">Source</span><span className="text-brown-dark">Manual / External</span></div>
+                <div className="flex justify-between"><span className="text-brown-light">Paid by</span><span className="text-brown-dark text-right">NERC Copra Trading{getManualRecord(b)?.payer_name ? ` (${getManualRecord(b).payer_name})` : ""}</span></div>
+                {getManualRecord(b)?.actual_payment_date && (
+                  <div className="flex justify-between"><span className="text-brown-light">Paid on</span><span className="text-brown-dark">{fmtDate(getManualRecord(b).actual_payment_date)}</span></div>
+                )}
+                {b.payment_method === "Cheque" && (
+                  <p className="text-brown-mid" style={{ fontSize: "10px" }}>{CHEQUE_NOTICE}</p>
+                )}
+              </>
+            )}
 
             {bankAccount && (
               <>
@@ -1184,38 +1234,25 @@ export function BatchReceiptModal({ batch: b, onClose }) {
   );
 }
 
-function WalkinPaymentsTab({ deliveries, spotPrice, user, profile, onRefresh, onToast }) {
-  const [marking, setMarking]           = useState(null);
+function WalkinPaymentsTab({ deliveries, spotPrice, profile, onRefresh, onToast }) {
   const [confirmWalkin, setConfirmWalkin] = useState(null);
   const [receiptData, setReceiptData]   = useState(null);
   const [walkinFilter, setWalkinFilter] = useState("Pending");
 
-  async function markAsPaid(d) {
-    setMarking(d.delivery_id);
-    const paidAt = new Date().toISOString();
-    const { data: updated, error } = await supabase
-      .from("deliveries")
-      .update({ walkin_paid_at: paidAt, walkin_paid_by: user.id })
-      .eq("delivery_id", d.delivery_id)
-      .is("walkin_paid_at", null)   // guard: only update if not already paid
-      .select("delivery_id");
-    setMarking(null);
-    if (error) {
-      onToast("Failed to mark as paid.", "error");
-    } else if (!updated || updated.length === 0) {
-      onToast("This delivery has already been marked as paid.", "error");
-      onRefresh();
-    } else {
-      setReceiptData({
-        ...d,
-        walkin_paid_at: paidAt,
-        paid_by: {
-          first_name: profile?.first_name ?? "",
-          last_name:  profile?.last_name  ?? "",
-        },
-      });
-      onRefresh();
-    }
+  function handlePaid(d, result) {
+    setConfirmWalkin(null);
+    onToast(`Walk-in payment recorded via ${result?.payment_method ?? "manual payment"}.`);
+    setReceiptData({
+      ...d,
+      walkin_paid_at: new Date().toISOString(),
+      paid_by: { first_name: profile?.first_name ?? "", last_name: profile?.last_name ?? "" },
+      payment_manual_records: [{
+        payment_method: result?.payment_method,
+        actual_payment_date: result?.actual_payment_date,
+        reference_number: result?.reference_number,
+      }],
+    });
+    onRefresh();
   }
 
   const pending   = deliveries.filter(d => !d.walkin_paid_at);
@@ -1267,7 +1304,6 @@ function WalkinPaymentsTab({ deliveries, spotPrice, user, profile, onRefresh, on
                 key={d.delivery_id}
                 d={d}
                 spotPrice={spotPrice}
-                marking={marking}
                 onMark={setConfirmWalkin}
                 onPrintReceipt={setReceiptData}
               />
@@ -1276,26 +1312,19 @@ function WalkinPaymentsTab({ deliveries, spotPrice, user, profile, onRefresh, on
         )}
       </div>
 
-      <ConfirmDialog
-        open={Boolean(confirmWalkin)}
-        prominentIcon
-        title="Are you sure you want to mark this Walk-in payment as paid?"
-        confirmLabel="Confirm Payment"
-        busy={marking !== null}
-        onCancel={() => setConfirmWalkin(null)}
-        onConfirm={async () => { const d = confirmWalkin; await markAsPaid(d); setConfirmWalkin(null); }}
-      >
-        {confirmWalkin && (
-          <>
-            <p>Please make sure the payment has already been handed over to the seller. This cannot be undone.</p>
-            <div className="space-y-1.5 rounded-xl bg-beige px-4 py-3 text-sm">
-              <div className="flex justify-between gap-3"><span className="text-brown-light">Seller</span><span className="text-right font-semibold text-brown-dark">{`${confirmWalkin.walkin_supplier?.first_name ?? ""} ${confirmWalkin.walkin_supplier?.last_name ?? ""}`.trim() || "Unknown"}</span></div>
-              <div className="flex justify-between gap-3"><span className="text-brown-light">Delivery date</span><span className="font-semibold text-brown-dark">{fmtDate(confirmWalkin.delivery_date)}</span></div>
-              <div className="flex justify-between gap-3"><span className="text-brown-light">Amount</span><span className="font-bold text-green-dark">{peso(confirmWalkin.walkin_amount_paid ?? 0)}</span></div>
-            </div>
-          </>
-        )}
-      </ConfirmDialog>
+      {confirmWalkin && (
+        <MarkPaidModal
+          walkin={{
+            delivery_id: confirmWalkin.delivery_id,
+            supplierName: `${confirmWalkin.walkin_supplier?.first_name ?? ""} ${confirmWalkin.walkin_supplier?.last_name ?? ""}`.trim(),
+            amount: confirmWalkin.walkin_amount_paid
+              ?? (parseFloat(confirmWalkin.weighing_records?.[0]?.net_weight_kg ?? 0)
+                * (confirmWalkin.walkin_spot_price_kg != null ? parseFloat(confirmWalkin.walkin_spot_price_kg) : parseFloat(spotPrice ?? 0))),
+          }}
+          onClose={() => setConfirmWalkin(null)}
+          onPaid={result => handlePaid(confirmWalkin, result)}
+        />
+      )}
 
       {receiptData && (
         <WalkinReceiptModal
@@ -1308,7 +1337,7 @@ function WalkinPaymentsTab({ deliveries, spotPrice, user, profile, onRefresh, on
   );
 }
 
-function WalkinCard({ d, spotPrice, marking, onMark, onPrintReceipt }) {
+function WalkinCard({ d, spotPrice, onMark, onPrintReceipt }) {
   const wr         = d.weighing_records?.[0];
   const sellerName = `${d.walkin_supplier?.first_name ?? ""} ${d.walkin_supplier?.last_name ?? ""}`.trim() || "Unknown";
   const condition  = wr?.copra_condition ?? "Dry";
@@ -1366,6 +1395,16 @@ function WalkinCard({ d, spotPrice, marking, onMark, onPrintReceipt }) {
               {d.paid_by?.first_name && <> · {d.paid_by.first_name} {d.paid_by.last_name}</>}
             </p>
           )}
+          {isPaid && getManualRecord(d) && (
+            <details className="group mt-1">
+              <summary className="text-xs text-brown-light cursor-pointer hover:text-brown-mid select-none flex items-center gap-1">
+                <LuChevronDown className="w-3 h-3 group-open:rotate-180 transition-transform shrink-0" />
+                <span className="inline-block rounded-full bg-amber-50 px-1.5 py-0.5 font-semibold text-amber-800">Manual / External</span>
+                {getManualRecord(d).payment_method}
+              </summary>
+              <div className="mt-1.5"><ManualPaymentDetails record={getManualRecord(d)} /></div>
+            </details>
+          )}
         </div>
 
         {/* Amount + action */}
@@ -1374,12 +1413,9 @@ function WalkinCard({ d, spotPrice, marking, onMark, onPrintReceipt }) {
           {!isPaid ? (
             <button
               onClick={() => onMark(d)}
-              disabled={marking === d.delivery_id}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-green-dark text-white font-bold text-xs hover:bg-green-dark/90 transition-all disabled:opacity-60 whitespace-nowrap"
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-green-dark text-white font-bold text-xs hover:bg-green-dark/90 transition-all whitespace-nowrap"
             >
-              {marking === d.delivery_id
-                ? <LuLoader className="w-3 h-3 animate-spin" />
-                : <LuCheck className="w-3 h-3" />}
+              <LuCheck className="w-3 h-3" />
               Mark as Paid
             </button>
           ) : (
@@ -1417,6 +1453,8 @@ function WalkinReceiptModal({ d, spotPrice, onClose }) {
         hour: "2-digit", minute: "2-digit",
       })
     : null;
+  const manualRec     = getManualRecord(d);
+  const receiptMethod = manualRec?.payment_method ?? "Cash";
   const paidByName = d.paid_by?.first_name
     ? `${d.paid_by.first_name} ${d.paid_by.last_name ?? ""}`.trim()
     : null;
@@ -1463,7 +1501,7 @@ function WalkinReceiptModal({ d, spotPrice, onClose }) {
               <LuReceipt className="w-5 h-5 text-green-dark" />
             </div>
             <div>
-              <h2 className="text-base font-bold text-brown-dark">Cash Payment Receipt</h2>
+              <h2 className="text-base font-bold text-brown-dark">{getManualRecord(d)?.payment_method && getManualRecord(d).payment_method !== "Cash" ? `${getManualRecord(d).payment_method} Payment Receipt` : "Cash Payment Receipt"}</h2>
               <p className="text-brown-light text-xs">{sellerName}</p>
             </div>
           </div>
@@ -1476,7 +1514,7 @@ function WalkinReceiptModal({ d, spotPrice, onClose }) {
         <div className="flex-1 overflow-y-auto px-6 py-4">
           <div ref={receiptRef} id="walkin-receipt-content" className="bg-white border border-beige-dark rounded-xl p-5 font-mono text-xs space-y-1 mx-auto" style={{ maxWidth: "300px" }}>
             <p className="text-center font-bold text-sm text-brown-dark">NERC COPRA TRADING</p>
-            <p className="text-center text-brown-light text-xs">Walk-In Cash Payment Receipt</p>
+            <p className="text-center text-brown-light text-xs">{receiptMethod === "Cash" ? "Walk-In Cash Payment Receipt" : `Walk-In ${receiptMethod} Payment Receipt`}</p>
             <div className="border-t border-dashed border-brown-light/40 my-2" />
 
             <div className="flex justify-between"><span className="text-brown-light">Seller</span><span className="font-semibold text-brown-dark text-right">{sellerName}</span></div>
@@ -1505,13 +1543,18 @@ function WalkinReceiptModal({ d, spotPrice, onClose }) {
 
             {paidAt && <>
               <div className="border-t border-dashed border-brown-light/40 my-2" />
-              <p className="text-center font-bold text-green-dark text-sm">PAID IN CASH</p>
+              <p className="text-center font-bold text-green-dark text-sm">{receiptMethod === "Cash" ? "PAID IN CASH" : receiptMethod === "Cheque" ? "CHEQUE RELEASED" : "PAID BY BANK TRANSFER"}</p>
               <p className="text-center text-brown-light">{paidAt}</p>
+              {manualRec?.actual_payment_date && <p className="text-center text-brown-light">Payment date: {fmtDate(manualRec.actual_payment_date)}</p>}
+              {manualRec?.reference_number && <p className="text-center text-brown-light break-all">Ref: {manualRec.reference_number}</p>}
+              <p className="text-center text-brown-light">Manual / External payment</p>
+              {manualRec?.payer_name && <p className="text-center text-brown-light">Paid by: NERC Copra Trading ({manualRec.payer_name})</p>}
+              {receiptMethod === "Cheque" && <p className="text-center text-brown-mid" style={{ fontSize: "10px" }}>{CHEQUE_NOTICE}</p>}
               {paidByName && <p className="text-center text-brown-light">Authorized by: {paidByName}</p>}
             </>}
 
             <div className="border-t border-dashed border-brown-light/40 my-2" />
-            <p className="text-center text-brown-light italic">Official cash payment receipt</p>
+            <p className="text-center text-brown-light italic">{receiptMethod === "Cash" ? "Official cash payment receipt" : "Official payment receipt"}</p>
             <p className="text-center text-brown-light">NERC Copra Trading · CopTrax</p>
           </div>
         </div>

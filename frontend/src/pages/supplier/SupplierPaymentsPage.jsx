@@ -8,6 +8,7 @@ import { useAuth } from "../../contexts/AuthContext";
 // Reuse the exact same receipt UI/logic already used in BO Payments —
 // do not duplicate the receipt format.
 import { BatchReceiptModal } from "../owner/PaymentsPage.jsx";
+import ManualPaymentDetails from "../../components/ManualPaymentDetails";
 
 function peso(n) {
   return "₱" + Number(n ?? 0).toLocaleString("en-PH", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -47,7 +48,7 @@ export default function SupplierPaymentsPage() {
         .from("payments")
         .select(`
           payment_id, payment_week, payment_date, total_amount,
-          payment_status, reference_number, payment_method, created_at,
+          payment_status, reference_number, payment_method, paid_manually, created_at,
           supplier:supplier_id(first_name, last_name, bank_accounts(bank_name, account_name, account_number)),
           payment_details(
             payment_detail_id, delivery_id, gross_weight_kg, tare_weight_kg,
@@ -64,7 +65,13 @@ export default function SupplierPaymentsPage() {
         .eq("supplier_id", user.id)
         .order("created_at", { ascending: false });
 
-      setPayments(data ?? []);
+      // Supplier-safe subset of the manual payment record (no proof, remarks
+      // or audit information); the view only returns this supplier's rows.
+      const { data: manual } = await supabase.from("supplier_manual_payments").select("*");
+      const byPayment = new Map((manual ?? []).map(m => [m.payment_id, m]));
+      setPayments((data ?? []).map(p => (byPayment.has(p.payment_id)
+        ? { ...p, payment_manual_records: [byPayment.get(p.payment_id)] }
+        : p)));
       setLoading(false);
     }
     fetchPayments();
@@ -194,6 +201,10 @@ export default function SupplierPaymentsPage() {
                       </div>
                     )}
 
+                    {p.paid_manually && p.payment_manual_records?.[0] && (
+                      <ManualPaymentDetails record={p.payment_manual_records[0]} />
+                    )}
+
                     {/* Delivery breakdown */}
                     {(p.payment_details?.length ?? 0) > 0 && (
                       <div>
@@ -240,7 +251,7 @@ export default function SupplierPaymentsPage() {
                       <div className="bg-beige rounded-xl px-3 py-2.5">
                         <p className="text-xs text-brown-light">Method</p>
                         <p className="font-semibold text-brown-dark">{p.payment_method || "—"}</p>
-                        {p.payment_method === "Bank Transfer" && bankAccount && (
+                        {p.payment_method === "Bank Transfer" && !p.paid_manually && bankAccount && (
                           <div className="text-xs text-brown-mid mt-1 break-words">
                             <p className="text-brown-light">Registered payout account</p>
                             <p>{bankAccount.bank_name || "—"}</p>
