@@ -317,6 +317,17 @@ export default function PaymentsPage() {
     fetchData();
   }
 
+  // ── check a Processing payout against Xendit (never re-submits it) ───────
+  async function checkPaymentStatus(payment) {
+    const res = await supabase.functions.invoke("process-payment", { body: { payment_id: payment.payment_id } });
+    let msg = res.data?.message ?? res.data?.error;
+    if (res.error && !msg) {
+      try { msg = (await res.error.context?.json?.())?.error; } catch { /* keep default */ }
+    }
+    showToast(msg ?? "Could not check the payment status.", res.error || res.data?.error ? "error" : "success");
+    fetchData();
+  }
+
   // ── render ────────────────────────────────────────────────────────────────
   return (
     <div className="pt-6">
@@ -381,6 +392,7 @@ export default function PaymentsPage() {
           batches={batches}
           onRelease={setReleaseModal}
           onMarkPaid={setMarkPaidModal}
+          onCheckStatus={checkPaymentStatus}
           initialFilter={initialBatchFilter}
         />
       ) : (
@@ -832,7 +844,7 @@ function PreviewRow({ label, value }) {
 }
 
 // ── Batches Tab ───────────────────────────────────────────────────────────
-function BatchesTab({ batches, onRelease, onMarkPaid, initialFilter }) {
+function BatchesTab({ batches, onRelease, onMarkPaid, onCheckStatus, initialFilter }) {
   const BATCH_FILTERS = [
     { label: "All",        match: () => true },
     { label: "Pending",    match: b => b.payment_status === "Pending" },
@@ -947,7 +959,13 @@ function BatchesTab({ batches, onRelease, onMarkPaid, initialFilter }) {
                       </div>
                     )}
                     {isProcessing && (
-                      <p className="text-xs text-blue-500 font-semibold mt-1 whitespace-nowrap">Awaiting Xendit…</p>
+                      <div className="mt-1 flex items-center gap-2 whitespace-nowrap">
+                        <p className="text-xs text-blue-500 font-semibold">Awaiting Xendit…</p>
+                        <button type="button" onClick={() => onCheckStatus(b)}
+                          className="text-xs font-semibold text-green-dark underline hover:no-underline">
+                          Check status
+                        </button>
+                      </div>
                     )}
                     {isReleased && (
                       <button

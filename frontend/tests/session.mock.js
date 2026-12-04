@@ -7,6 +7,8 @@ let profile = { user_id: "session-user", account_status: "Active", first_name: "
 export const calls = [];
 export const controls = {
   delay: 0, failLogout: false,
+  // "ok" | "network" (temporary error) | "throw" | "norow" (query succeeded, no profile row)
+  profileMode: new URLSearchParams(location.search).get("profile") || "ok",
   emit(event, session = current) { current = session; for (const callback of listeners) callback(event, session); },
   profile(changes) {
     profile = { ...profile, ...changes };
@@ -34,6 +36,9 @@ export const supabase = {
     const snapshot = structuredClone(profile), delay = controls.delay;
     calls.push({ action: "profile" });
     if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+    if (controls.profileMode === "network") return { data: null, error: { message: "Failed to fetch" } };
+    if (controls.profileMode === "throw") throw new Error("socket hang up");
+    if (controls.profileMode === "norow") return { data: null, error: { code: "PGRST116", message: "0 rows" } };
     return { data: snapshot, error: null };
   } }; },
   channel() {

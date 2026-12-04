@@ -15,7 +15,7 @@
 // a real status and caused this check to always fail for brand-new accounts).
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
-import { validateImageDataUrl } from "../_shared/supplier_registration_validation.mjs";
+import { validateImageDataUrl, validatePhotoDataUrl } from "../_shared/supplier_registration_validation.mjs";
 
 const SUPABASE_URL               = Deno.env.get("SUPABASE_URL") ?? "";
 const SUPABASE_SERVICE_ROLE_KEY  = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
@@ -87,8 +87,9 @@ Deno.serve(async (req) => {
 
     // Validate both original filenames, MIME declarations, and actual bytes
     // before writing profiles, storage objects, or verification records.
-    let govIdUpload, esignUpload;
+    let govIdUpload, esignUpload, faceUpload;
     try {
+      faceUpload = validatePhotoDataUrl(face_id_data, { label: "selfie photo" });
       govIdUpload = validateImageDataUrl(gov_id_data, gov_id_name, gov_id_mime);
       esignUpload = validateImageDataUrl(esign_data, esign_name, esign_mime);
     } catch (error) {
@@ -195,7 +196,7 @@ Deno.serve(async (req) => {
     // Upload all three files
     const govIdFileName  = `${gov_id_type ?? "Gov-ID"}.${govIdUpload.extension}`.replace(/\s+/g, "-");
     const govIdFileId    = await uploadFile(gov_id_data,  "Gov ID",  govIdFileName, govIdUpload);
-    const _faceIdFileId  = await uploadFile(face_id_data, "Face ID", "face-id.jpg");
+    const _faceIdFileId  = await uploadFile(face_id_data, "Face ID", `face-id.${faceUpload.extension}`, faceUpload);
     const esignFileId    = await uploadFile(esign_data,   "E-Sign",  `esign.${esignUpload.extension}`, esignUpload);
 
     // Create user_verify record.

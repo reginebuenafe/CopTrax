@@ -1,3 +1,4 @@
+import { manilaToday } from "./manilaDate";
 export const CHEQUE_NOTICE =
   "Recorded as released. This does not confirm that the cheque has cleared the bank, and a post-dated cheque is not settled funds until it clears.";
 
@@ -8,5 +9,5 @@ export function getManualRecord(payment) {
 }
 
 export function todayManila() {
-  return new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Manila" });
+  return manilaToday();
 }

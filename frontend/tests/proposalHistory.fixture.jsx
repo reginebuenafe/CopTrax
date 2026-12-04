@@ -28,7 +28,7 @@ window.proposalFixture = {
 window.pricingFixture = { calls, receiveFixtureMessage, receiveFixtureProposal };
 const view = new URLSearchParams(location.search).get("view");
 localStorage.setItem("coptrax_chat_widget_open", "true");
-function FixtureChats() {
+export function FixtureChats() {
   const navigate = useNavigate();
   useEffect(() => { window.proposalFixture.navigate = id => navigate(`/dashboard/${view === "owner" ? "owner" : "supplier"}/conversations/${id}`); }, [navigate]);
   return view === "widget" ? <NegotiationChatWidget /> : <Routes>

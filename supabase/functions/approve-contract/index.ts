@@ -46,7 +46,7 @@ import {
 import { renderContractPDF } from "../_shared/contract_pdf.ts";
 import { sendEmail } from "../_shared/send_email.ts";
 import { priceToWords } from "../_shared/price_to_words.ts";
-import { callerIP, fetchSignatureBytes } from "../_shared/contract_signing_helpers.ts";
+import { callerIP, dueDateFromActivation, fetchSignatureBytes, manilaDateString } from "../_shared/contract_signing_helpers.ts";
 import { writeAuditLog } from "../_shared/audit_log.ts";
 
 const SUPABASE_URL              = Deno.env.get("SUPABASE_URL") ?? "";
@@ -68,7 +68,7 @@ function json(data: unknown, status = 200) {
 
 function fmtDate(iso: string): string {
   return new Date(iso).toLocaleDateString("en-PH", {
-    month: "long", day: "numeric", year: "numeric",
+    month: "long", day: "numeric", year: "numeric", timeZone: "Asia/Manila",
   });
 }
 
@@ -176,11 +176,11 @@ Deno.serve(async (req) => {
     // ── 6. Render final signed PDF (both signatures) ─────────────────────────
     const now = new Date();
     const nowIso = now.toISOString();
-    const today  = nowIso.slice(0, 10);
-
-    const dueDateText = fmtDate(
-      new Date(now.getFullYear(), now.getMonth() + 1, now.getDate() + 1).toISOString(),
-    );
+    // Business dates are Philippine dates. The database applies the same rule
+    // (activation + 1 month + 1 day) and the result is cross-checked below.
+    const activationDate = manilaDateString(now);
+    const expectedDueDate = dueDateFromActivation(activationDate);
+    const dueDateText = fmtDate(`${expectedDueDate}T00:00:00Z`);
 
     const priceWords = priceToWords(Number(snapshotTerms.negotiated_price_per_kg));
 
@@ -203,53 +203,23 @@ Deno.serve(async (req) => {
       business_owner_signed_at:     nowIso,
     });
 
-    const signedPath = `${contract.supplier_id}/${contract_id}/signed.pdf`;
+    // A unique path per attempt so a concurrent request cannot overwrite the
+    // PDF of the attempt that wins.
+    const signedPath = `${contract.supplier_id}/${contract_id}/signed-${Date.now()}-${crypto.randomUUID()}.pdf`;
     const { error: uploadErr } = await admin.storage
       .from(CONTRACT_BUCKET)
       .upload(signedPath, signedPdfBytes, {
         contentType: "application/pdf",
-        upsert:       true,
+        upsert:       false,
       });
     if (uploadErr) {
       return json({ error: `Signed PDF upload failed: ${uploadErr.message}` }, 500);
     }
 
-    // ── 7. Duplicate guard: refuse if a BO signature row already exists ──────
-    const { data: existingBoSig } = await admin
-      .from("contract_signatures")
-      .select("signature_id")
-      .eq("contract_id", contract_id)
-      .eq("signer_role", "Business Owner")
-      .maybeSingle();
-
-    if (existingBoSig) {
-      return json({ error: "This contract has already been approved and signed." }, 409);
-    }
-
-    // ── 8. Atomically activate — only if still Pending Owner Review ─────────
-    // This is the authoritative guard against duplicate/concurrent approval:
-    // if two requests race, only one UPDATE will match a row (status is
-    // checked in the same statement as the write) and the other gets 0 rows.
-    const { data: updatedRows, error: updateErr } = await admin
-      .from("contracts")
-      .update({
-        status:                "Active",
-        activation_date:       today,   // DB trigger computes due_date
-        bo_signed_at:          nowIso,
-        contract_document_url: signedPath,
-      })
-      .eq("contract_id", contract_id)
-      .eq("status", "Pending Owner Review")
-      .select("contract_id");
-
-    if (updateErr) return json({ error: `Contract update failed: ${updateErr.message}` }, 500);
-    if (!updatedRows || updatedRows.length === 0) {
-      return json({
-        error: "This contract is no longer awaiting your approval (it may have already been approved).",
-      }, 409);
-    }
-
-    // ── 9. Insert immutable audit row for the Business Owner's approval ─────
+    // ── 7. Record the approval + activate, atomically ───────────────────────
+    // One transaction under a row lock: the Business Owner signature row and
+    // Pending Owner Review -> Active commit together or not at all; a repeated
+    // or concurrent request is refused without side effects.
     const ipAddress = callerIP(req);
     const userAgent = req.headers.get("user-agent") ?? "unknown";
 
@@ -258,24 +228,36 @@ Deno.serve(async (req) => {
       .select("esign_file_id")
       .eq("user_id", contract.business_owner_id).maybeSingle();
 
-    const { error: sigInsertErr } = await admin
-      .from("contract_signatures").insert({
-        contract_id,
-        signer_id:           contract.business_owner_id,
-        signer_role:         "Business Owner",
-        esignature_file_id:  boVerify?.esign_file_id ?? null,
-        signature_order:     2,
-        signed_at:           nowIso,
-        signature_hash:      contract.contract_hash,
-        ip_address:          ipAddress,
-        user_agent:          userAgent,
-        signature_image_url: boSig.sourceUrl,
+    const { data: approved, error: approveErr } = await admin.rpc("record_owner_approval", {
+      p_contract_id:   contract_id,
+      p_signer_id:     contract.business_owner_id,
+      p_esign_file_id: boVerify?.esign_file_id ?? null,
+      p_signed_at:     nowIso,
+      p_hash:          contract.contract_hash,
+      p_ip:            ipAddress,
+      p_user_agent:    userAgent,
+      p_image_url:     boSig.sourceUrl,
+      p_document_path: signedPath,
+    });
+
+    if (approveErr || !approved?.ok) {
+      // Nothing was committed: remove the PDF this attempt uploaded.
+      await admin.storage.from(CONTRACT_BUCKET).remove([signedPath]);
+      if (approveErr) {
+        console.error("approve-contract: record_owner_approval failed:", approveErr.message);
+        return json({ error: "The approval could not be recorded. Please try again." }, 500);
+      }
+      if (approved?.reason === "hash_mismatch") {
+        return json({ error: "Contract integrity check failed. Approval is refused." }, 409);
+      }
+      return json({
+        error: "This contract is no longer awaiting your approval (it may have already been approved).",
+      }, 409);
+    }
+    if (approved.activation_date !== activationDate || approved.due_date !== expectedDueDate) {
+      console.error("approve-contract: PDF dates differ from recorded dates", {
+        pdf: { activationDate, expectedDueDate }, recorded: { a: approved.activation_date, d: approved.due_date },
       });
-    if (sigInsertErr) {
-      // The contract is already Active at this point; log but don't fail the
-      // request over the audit row — the PDF and activation are already the
-      // source of truth for this approval.
-      console.error("approve-contract: BO signature audit insert failed:", sigInsertErr.message);
     }
 
     try {
@@ -348,10 +330,11 @@ Deno.serve(async (req) => {
       contract_document_path: signedPath,
       contract_hash:          contract.contract_hash,
       status:                 "Active",
-      activation_date:        today,
+      activation_date:        approved.activation_date,
     });
 
   } catch (err) {
-    return json({ error: String(err) }, 500);
+    console.error("approve-contract error:", err instanceof Error ? err.message : "unknown");
+    return json({ error: "The contract could not be approved. Please try again." }, 500);
   }
 });

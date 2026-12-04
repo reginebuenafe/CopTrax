@@ -3,6 +3,7 @@ import {
   LuCheck, LuCircleAlert, LuLeaf, LuTruck, LuHandCoins, LuX, LuLoader, LuArrowLeft,
 } from "react-icons/lu";
 import { supabase } from "../../lib/supabase";
+import { manilaToday } from "../../utils/manilaDate";
 
 const TABS = ["Bodega Stock", "Walk-in Holding"];
 
@@ -459,7 +460,7 @@ function EmptyState({ icon: Icon, title, subtitle }) {
 // (role, inputs, and — atomically, via an advisory lock — that the sale
 // does not exceed the available Bodega Stock) before inserting.
 function RecordSaleModal({ currentStockKg, onClose, onRecorded }) {
-  const todayStr = new Date().toISOString().slice(0, 10);
+  const todayStr = manilaToday();
   const [step, setStep] = useState("form"); // "form" | "review"
   const [dateSold, setDateSold] = useState(todayStr);
   const [weightInput, setWeightInput] = useState("");

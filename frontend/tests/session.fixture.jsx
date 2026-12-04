@@ -9,15 +9,15 @@ import { calls, controls } from "./session.mock";
 import "../src/index.css";
 
 window.sessionFixture = { calls, controls };
-function Probe() {
-  const { session, isLoading, sessionExpired, sessionEndReason, idleTimeoutMinutes, signOut, accountStatus } = useAuth();
+export function Probe() {
+  const { session, isLoading, sessionExpired, sessionEndReason, idleTimeoutMinutes, signOut, accountStatus, role, profile, profileError } = useAuth();
   const [scrolls, setScrolls] = useState(0);
   const [sensitive, setSensitive] = useState(new URLSearchParams(location.search).has("sensitive"));
   useSensitiveSessionTimeout(sensitive);
   return <>
     <p data-testid="auth-state">{isLoading ? "loading" : session ? "signed-in" : sessionExpired ? "expired" : "signed-out"}</p>
     <p data-testid="idle-minutes">{idleTimeoutMinutes}</p><p data-testid="end-reason">{sessionEndReason}</p>
-    <p data-testid="account-status">{accountStatus}</p><p data-testid="scroll-count">{scrolls}</p>
+    <p data-testid="account-status">{accountStatus}</p><p data-testid="role">{role}</p><p data-testid="profile-name">{profile?.first_name}</p><p data-testid="profile-error">{String(profileError)}</p><p data-testid="scroll-count">{scrolls}</p>
     <input aria-label="Activity input" />
     <button onClick={signOut}>Manual logout</button>
     <button onClick={() => setSensitive(value => !value)}>Toggle sensitive context</button>
@@ -31,7 +31,7 @@ function Probe() {
     </Routes></MemoryRouter>
   </>;
 }
-function Shell() {
+export function Shell() {
   const [generation, setGeneration] = useState(0);
   return <><button onClick={() => setGeneration(value => value + 1)}>Remount auth provider</button>
     <AuthProvider key={generation}><Probe /></AuthProvider></>;

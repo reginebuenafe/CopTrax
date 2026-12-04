@@ -43,12 +43,15 @@ Deno.serve(async (req) => {
     // Step 2: get caller's role_id
     const { data: callerRow, error: callerErr } = await admin
       .from("users")
-      .select("role_id")
+      .select("role_id, account_status")
       .eq("user_id", caller.id)
       .single();
 
     if (callerErr || !callerRow?.role_id) {
       return json({ error: `Caller profile not found (user_id=${caller.id}): ${callerErr?.message}` }, 403);
+    }
+    if (callerRow.account_status !== "Active") {
+      return json({ error: "Only an active Business Owner can delete accounts" }, 403);
     }
 
     // Step 3: resolve role_id → role_name

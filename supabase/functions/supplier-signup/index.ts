@@ -55,7 +55,12 @@ Deno.serve(async req => {
       try { event = new Webhook(secret).verify(await req.text(), Object.fromEntries(req.headers)) as BeforeCreateEvent; }
       catch { return json({ error: { message: "Invalid hook signature." } }, 401); }
       const user = event.user;
-      // Staff creation and existing account flows retain their own policies.
+      // Public signup can never request a Business Owner account (the database
+      // trigger also ignores client-supplied roles). Staff creation and other
+      // account flows retain their own policies.
+      if (user?.user_metadata?.role === "Business Owner") {
+        return json({ error: { http_code: 400, message: "Please register through the Supplier Registration form." } });
+      }
       if (user?.user_metadata?.role !== "Supplier") return json({});
       const email = typeof user.email === "string" ? user.email.trim().toLowerCase() : "";
       if (emailError(email) || !await validProof(email, user.user_metadata.supplier_signup_validation)) {

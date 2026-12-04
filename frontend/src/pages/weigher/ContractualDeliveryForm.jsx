@@ -8,6 +8,7 @@ import {
 import { supabase } from "../../lib/supabase";
 import { useAuth } from "../../contexts/AuthContext";
 import ReportCorrectionModal from "../../components/ReportCorrectionModal";
+import { manilaToday } from "../../utils/manilaDate";
 
 function fmtKg(n) { return Number(n ?? 0).toLocaleString("en-PH", { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
 
@@ -23,7 +24,7 @@ export default function ContractualDeliveryForm() {
   const searchRef = useRef(null);
 
   const [form, setForm] = useState({
-    deliveryDate: new Date().toISOString().split("T")[0],
+    deliveryDate: manilaToday(),
     truckPlate: "",
     grossWeight: "",
     tareWeight: "",
@@ -111,11 +112,15 @@ export default function ContractualDeliveryForm() {
     setError("");
     setSubmitting(true);
 
+    // Deliveries are always recorded under today's Philippine date; the server
+    // enforces this regardless of what is sent.
+    const deliveryDate = manilaToday();
+
     // The server RPC remains the sole source of truth for contract allocation.
     const { data: rpcData, error: rpcErr } = await supabase.rpc("record_contractual_delivery", {
       p_supplier_id: selectedSupplier.user_id,
       p_weigher_id: user.id,
-      p_delivery_date: form.deliveryDate,
+      p_delivery_date: deliveryDate,
       p_truck_plate: form.truckPlate.trim() || "",
       p_gross_kg: gross,
       p_tare_kg: tare,
@@ -137,7 +142,7 @@ export default function ContractualDeliveryForm() {
     setSuccess({
       deliveryId: rpcData.delivery_id,
       supplierName: `${selectedSupplier.first_name} ${selectedSupplier.last_name}`,
-      deliveryDate: form.deliveryDate,
+      deliveryDate,
       grossWeight: gross,
       tareWeight: tare,
       netWeight: rpcData.net_kg ?? net,
@@ -166,7 +171,7 @@ export default function ContractualDeliveryForm() {
     setSuccess(null);
     setSelectedSupplier(null);
     setSupplierQuery("");
-    setForm({ deliveryDate: new Date().toISOString().split("T")[0], truckPlate: "", grossWeight: "", tareWeight: "" });
+    setForm({ deliveryDate: manilaToday(), truckPlate: "", grossWeight: "", tareWeight: "" });
     setError("");
     setIssueSaved(false);
   }
@@ -329,7 +334,7 @@ export default function ContractualDeliveryForm() {
         <div className="min-w-0 bg-white border border-beige-dark/40 rounded-xl p-5">
           <h3 className="text-sm font-semibold text-brown-dark mb-4 flex items-center gap-2"><LuTruck className="w-4 h-4 text-brown-light" /> Delivery Details</h3>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div className="min-w-0"><label className="block text-xs font-medium text-brown-dark mb-1.5"><LuCalendar className="inline w-3 h-3 mr-1" /> Delivery Date <span className="text-red-500">*</span></label><input type="date" required value={form.deliveryDate} onChange={set("deliveryDate")} className={`${inputClass} h-[42px] appearance-none`} /></div>
+            <div className="min-w-0"><label className="block text-xs font-medium text-brown-dark mb-1.5"><LuCalendar className="inline w-3 h-3 mr-1" /> Delivery Date <span className="text-red-500">*</span></label><input type="date" required readOnly value={form.deliveryDate} title="Deliveries are recorded under today's date" className={`${inputClass} h-[42px] appearance-none bg-beige/60 cursor-not-allowed`} /></div>
             <div className="min-w-0"><label className="block text-xs font-medium text-brown-dark mb-1.5">Truck Plate Number</label><input type="text" value={form.truckPlate} onChange={set("truckPlate")} placeholder="ABC 1234" className={inputClass} /></div>
           </div>
         </div>

@@ -10,6 +10,10 @@ import { supabase } from "../../lib/supabase";
 import { useAuth } from "../../contexts/AuthContext";
 import CreateStaffModal from "../../components/CreateStaffModal";
 import ConfirmDialog from "../../components/ConfirmDialog";
+import {
+  addDays, addMonths, daysBetween, formatYmd, lastMonthKeys, manilaHour, manilaToday,
+  monthKey, startOfMonth, startOfWeekMonday, startOfYear,
+} from "../../utils/manilaDate";
 
 function peso(n) {
   return "₱" + Number(n ?? 0).toLocaleString("en-PH", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -191,29 +195,14 @@ const DATE_PRESETS = [
 ];
 
 function getDateRange(preset, customFrom, customTo) {
-  const now = new Date();
-  const to = now.toISOString().slice(0, 10);
-  if (preset === "7d") {
-    const f = new Date(); f.setDate(f.getDate() - 6);
-    return { from: f.toISOString().slice(0, 10), to };
-  }
-  if (preset === "30d") {
-    const f = new Date(); f.setDate(f.getDate() - 29);
-    return { from: f.toISOString().slice(0, 10), to };
-  }
-  if (preset === "3m") {
-    const f = new Date(); f.setMonth(f.getMonth() - 3);
-    return { from: f.toISOString().slice(0, 10), to };
-  }
-  if (preset === "6m") {
-    const f = new Date(); f.setMonth(f.getMonth() - 6);
-    return { from: f.toISOString().slice(0, 10), to };
-  }
-  if (preset === "ytd") {
-    return { from: `${now.getFullYear()}-01-01`, to };
-  }
+  const to = manilaToday();
+  if (preset === "7d") return { from: addDays(to, -6), to };
+  if (preset === "30d") return { from: addDays(to, -29), to };
+  if (preset === "3m") return { from: addMonths(to, -3), to };
+  if (preset === "6m") return { from: addMonths(to, -6), to };
+  if (preset === "ytd") return { from: startOfYear(to), to };
   // custom
-  return { from: customFrom || `${now.getFullYear()}-01-01`, to: customTo || to };
+  return { from: customFrom || startOfYear(to), to: customTo || to };
 }
 
 function groupDeliveries(rows, grouping) {
@@ -221,22 +210,17 @@ function groupDeliveries(rows, grouping) {
 
   const map = {};
   rows.forEach(d => {
-    const date = new Date(d.delivery_date);
     let key, label;
     if (grouping === "daily") {
       key = d.delivery_date;
-      label = date.toLocaleDateString("en-PH", { month: "short", day: "numeric" });
+      label = formatYmd(d.delivery_date, { month: "short", day: "numeric" });
     } else if (grouping === "weekly") {
       // ISO week start (Monday)
-      const day = date.getDay();
-      const diff = (day === 0 ? -6 : 1 - day);
-      const mon = new Date(date); mon.setDate(date.getDate() + diff);
-      key = mon.toISOString().slice(0, 10);
-      label = mon.toLocaleDateString("en-PH", { month: "short", day: "numeric" });
+      key = startOfWeekMonday(d.delivery_date);
+      label = formatYmd(key, { month: "short", day: "numeric" });
     } else {
-      key = d.delivery_date.slice(0, 7);
-      const dt = new Date(d.delivery_date + "-01");
-      label = dt.toLocaleDateString("en-PH", { month: "short", year: "2-digit" });
+      key = monthKey(d.delivery_date);
+      label = formatYmd(key, { month: "short", year: "2-digit" });
     }
     if (!map[key]) map[key] = { label, value: 0 };
     map[key].value += d.netKg;
@@ -311,13 +295,10 @@ function DeliveryAnalyticsModal({ onClose }) {
 
   // Compare vs previous period
   const { from: currFrom, to: currTo } = getDateRange(preset, customFrom, customTo);
-  const periodDays = Math.round((new Date(currTo) - new Date(currFrom)) / 86400000) + 1;
-  const prevFromDate = new Date(currFrom); prevFromDate.setDate(prevFromDate.getDate() - periodDays);
-  const prevToDate = new Date(currFrom); prevToDate.setDate(prevToDate.getDate() - 1);
-  const prevRows = rawRows.filter(r => {
-    const d = r.delivery_date;
-    return d >= prevFromDate.toISOString().slice(0, 10) && d <= prevToDate.toISOString().slice(0, 10);
-  });
+  const periodDays = daysBetween(currFrom, currTo) + 1;
+  const prevFrom = addDays(currFrom, -periodDays);
+  const prevTo = addDays(currFrom, -1);
+  const prevRows = rawRows.filter(r => r.delivery_date >= prevFrom && r.delivery_date <= prevTo);
   const prevTotal = prevRows.reduce((s, r) => s + r.netKg, 0);
   const changePct = prevTotal > 0 ? ((totalKg - prevTotal) / prevTotal) * 100 : null;
 
@@ -610,21 +591,16 @@ export default function OwnerOverview() {
       });
 
       // ── 1. Delivery volume — last 6 months of accepted deliveries ────
-      const sixMonthsAgo = new Date();
-      sixMonthsAgo.setMonth(sixMonthsAgo.getMonth() - 5);
-      sixMonthsAgo.setDate(1);
+      const sixMonthsAgo = startOfMonth(addMonths(manilaToday(), -5));
       const { data: acceptedDeliveries } = await supabase
         .from("deliveries")
         .select("delivery_date, weighing_records(net_weight_kg)")
         .eq("delivery_status", "Accepted")
-        .gte("delivery_date", sixMonthsAgo.toISOString().slice(0, 10));
+        .gte("delivery_date", sixMonthsAgo);
 
       const monthMap = {};
-      for (let i = 5; i >= 0; i--) {
-        const d = new Date(); d.setMonth(d.getMonth() - i); d.setDate(1);
-        const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
-        const label = d.toLocaleDateString("en-PH", { month: "short" });
-        monthMap[key] = { label, value: 0 };
+      for (const key of lastMonthKeys(6)) {
+        monthMap[key] = { label: formatYmd(key, { month: "short" }), value: 0 };
       }
       (acceptedDeliveries ?? []).forEach(d => {
         const key = d.delivery_date?.slice(0, 7);
@@ -815,11 +791,10 @@ export default function OwnerOverview() {
     },
   ] : [];
 
-  const now = new Date();
-  const hour = now.getHours();
+  const hour = manilaHour();
   const greeting = hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
-  const weekday = now.toLocaleDateString("en-PH", { weekday: "long" });
-  const calendarDate = now.toLocaleDateString("en-PH", { month: "long", day: "numeric", year: "numeric" });
+  const weekday = formatYmd(manilaToday(), { weekday: "long" });
+  const calendarDate = formatYmd(manilaToday(), { month: "long", day: "numeric", year: "numeric" });
 
   const maxVolume = Math.max(...deliveryVolume.map(d => d.value), 1);
   const monthDiff = prevMonthKg !== null ? currentMonthKg - prevMonthKg : null;

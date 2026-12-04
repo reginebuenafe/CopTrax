@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useRef, useState, useCallback } from "react";
 import {
   LuFlaskConical, LuTruck, LuFileText, LuCheck, LuX,
   LuCircleAlert, LuArrowLeft, LuDroplets, LuFlag,
@@ -17,6 +17,9 @@ export default function InspectionQueuePage() {
   const [moisture, setMoisture] = useState("");
   const [preview, setPreview] = useState(null);  // { discountValue, result }
   const [lookingUp, setLookingUp] = useState(false);
+  const [lookupError, setLookupError] = useState("");
+  const lookupReqRef = useRef(0);       // only the latest request may update the assessment
+  const lookupTimerRef = useRef(null);  // debounce
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState(null);
@@ -54,40 +57,64 @@ export default function InspectionQueuePage() {
 
   useEffect(() => { (async () => { await fetchQueue(); })(); }, [fetchQueue]);
 
-  // Live PCA lookup as moisture is typed (used for validation + the confirm modal, not rendered inline)
-  async function handleMoistureChange(val) {
-    setMoisture(val);
-    setPreview(null);
-    setError("");
-
-    const mc = parseFloat(val);
-    if (isNaN(mc) || val === "") return;
-
-    if (mc > 20.2) {
-      setPreview({ result: "Rejected", discountValue: null });
-      return;
-    }
-    if (mc < 5.0) {
-      setPreview({ result: "Accepted", discountValue: 0.0 });
-      return;
-    }
-
-    // Round to nearest 0.1 for table lookup
-    setLookingUp(true);
-    const rounded = Math.round(mc * 10) / 10;
-    const { data } = await supabase
-      .from("pca_discount_table")
-      .select("discount_value, discount_id")
-      .eq("moisture_content_pct", rounded)
-      .single();
-
+  // Cancels any pending or in-flight lookup so a late response can never
+  // update the assessment for a different value or delivery.
+  const invalidateLookup = useCallback(() => {
+    clearTimeout(lookupTimerRef.current);
+    lookupReqRef.current += 1;
     setLookingUp(false);
+    setLookupError("");
+  }, []);
 
-    if (data) {
-      setPreview({ result: "Accepted", discountValue: data.discount_value, discountId: data.discount_id });
-    } else {
-      setPreview({ result: "Accepted", discountValue: 0.0 });
+  useEffect(() => () => clearTimeout(lookupTimerRef.current), []);
+
+  // The PCA table is only ever read through assess_moisture(), the same
+  // database function that validates the saved result.
+  async function runLookup(mc, reqId) {
+    setLookingUp(true);
+    setLookupError("");
+    const { data, error: rpcError } = await supabase.rpc("assess_moisture", { p_mc: mc });
+    if (reqId !== lookupReqRef.current) return; // a newer value replaced this lookup
+    setLookingUp(false);
+    if (rpcError || !data) {
+      setPreview(null);
+      setLookupError("The PCA table could not be checked. Please retry.");
+      return;
     }
+    if (!data.ok) {
+      setPreview(null);
+      setLookupError(data.error ?? "The PCA table could not be checked. Please retry.");
+      return;
+    }
+    setPreview({ result: data.result, discountValue: data.discount_value, discountId: data.discount_id });
+  }
+
+  function handleMoistureChange(val) {
+    invalidateLookup();
+    const reqId = lookupReqRef.current;
+    setMoisture(val);
+    setPreview(null); // an older result is never kept for a changed value
+    setError("");
+    if (val === "") return;
+
+    const mc = Number(val);
+    if (!Number.isFinite(mc) || mc < 0 || mc > 100) {
+      setLookupError("Enter a valid moisture content between 0 and 100 cc.");
+      return;
+    }
+    // Fixed business rules, identical to the database function.
+    if (mc > 20.2) { setPreview({ result: "Rejected", discountValue: null }); return; }
+    if (mc < 5.0)  { setPreview({ result: "Accepted", discountValue: 0.0 }); return; }
+
+    setLookingUp(true);
+    lookupTimerRef.current = setTimeout(() => runLookup(mc, reqId), 300);
+  }
+
+  function retryLookup() {
+    const mc = Number(moisture);
+    if (moisture === "" || !Number.isFinite(mc)) return;
+    const reqId = ++lookupReqRef.current;
+    runLookup(mc, reqId);
   }
 
   // Step 1: validate and open the confirmation modal (no DB writes yet)
@@ -96,8 +123,9 @@ export default function InspectionQueuePage() {
     setError("");
 
     const mc = parseFloat(moisture);
-    if (isNaN(mc) || mc < 0) { setError("Enter a valid moisture content cc."); return; }
-    if (!preview) { setError("Moisture lookup not complete. Try again."); return; }
+    if (!Number.isFinite(mc) || mc < 0) { setError("Enter a valid moisture content cc."); return; }
+    if (lookingUp) { setError("The moisture lookup is still in progress."); return; }
+    if (lookupError || !preview) { setError(lookupError || "The moisture assessment is not available. Retry the lookup."); return; }
 
     setShowConfirmModal(true);
   }
@@ -109,89 +137,29 @@ export default function InspectionQueuePage() {
 
     const mc = parseFloat(moisture);
 
-    // 1. Create laboratory inspection record
-    const { data: inspection, error: iErr } = await supabase
-      .from("laboratory_inspections")
-      .insert({
-        delivery_id: selected.delivery_id,
-        lab_staff_id: user.id,
-        moisture_content_pct: mc,
-      })
-      .select("inspection_id")
-      .single();
-
-    if (iErr) { console.error("Failed to save inspection:", iErr); setError("Failed to submit quality assessment. Please try again."); setSubmitting(false); setShowConfirmModal(false); return; }
-
-    // 2. Create quality result
-    const { error: qErr } = await supabase.from("quality_results").insert({
-      delivery_id: selected.delivery_id,
-      inspection_id: inspection.inspection_id,
-      result: preview.result,
-      remarks: preview.result === "Rejected"
-        ? `Moisture content ${mc}cc exceeds 20.2cc. Automatic rejection.`
-        : `Moisture content ${mc}cc. Deduction: ${preview.discountValue ?? 0}%.`,
+    // One atomic server call: inspection, quality result, delivery status and
+    // (for accepted copra) the inventory batch commit together or not at all.
+    // The server recomputes the result and deduction from the PCA table, so the
+    // preview above is only a display aid.
+    const { data: assessment, error: rpcErr } = await supabase.rpc("submit_lab_assessment", {
+      p_delivery_id: selected.delivery_id,
+      p_moisture: mc,
     });
 
-    if (qErr) { console.error("Failed to save quality result:", qErr); setError("Failed to submit quality assessment. Please try again."); setSubmitting(false); setShowConfirmModal(false); return; }
-
-    // 3. Update delivery status
-    const newStatus = preview.result === "Accepted" ? "Accepted" : "Rejected";
-    const { error: dErr } = await supabase.from("deliveries")
-      .update({ delivery_status: newStatus, lab_staff_id: user.id })
-      .eq("delivery_id", selected.delivery_id);
-
-    if (dErr) { console.error("Failed to update delivery status:", dErr); setError("Inspection saved but delivery status update failed. Please reload and try again."); setSubmitting(false); setShowConfirmModal(false); return; }
-
-    // 4. For accepted contractual deliveries → add to Resecada inventory
-    // (Walk-in batches are already inserted into Walk-in Holding by WalkinDeliveryForm at record time)
-    // Inventory must reflect the FINAL weight (after PCA moisture deduction),
-    // not the raw pre-deduction Net Weight — matches the same discount %
-    // already computed above as preview.discountValue.
-    if (preview.result === "Accepted" && selected.delivery_source === "Contract-based") {
-      const netKg = selected.weighing_records?.[0]?.net_weight_kg ?? 0;
-      const finalKg = netKg * (1 - (preview.discountValue ?? 0) / 100);
-      await supabase.from("inventory_batches").insert({
-        delivery_id: selected.delivery_id,
-        source_type: "Contractual",
-        batch_status: "Resecada",
-        weight_kg: finalKg,
-        recorded_date: selected.delivery_date,
-      });
-    }
-
-    // 5. Notify the supplier (contractual deliveries only — walk-in suppliers have no account)
-    if (selected.delivery_source === "Contract-based") {
-      const supplierId = selected.supplier?.user_id;
-      // Collect contract numbers from allocations for the notification message
-      const contractNums = (selected.delivery_allocations ?? [])
-        .map(a => a.contract?.contract_number)
-        .filter(Boolean)
-        .join(", ");
-      const contractRef = contractNums || selected.contract?.contract_number || "";
-      const netKg = selected.weighing_records?.[0]?.net_weight_kg ?? 0;
-
-      if (supplierId) {
-        const notifType = preview.result === "Accepted" ? "Delivery Accepted" : "Delivery Rejected";
-        const notifMsg = preview.result === "Accepted"
-          ? `Your delivery${contractRef ? ` under ${contractRef}` : ""} (${fmtKg(netKg)} kg net) has been accepted. Moisture: ${mc}cc.`
-          : `Your delivery${contractRef ? ` under ${contractRef}` : ""} has been rejected. Moisture content ${mc}cc exceeds 20.2cc.`;
-
-        await supabase.from("notifications").insert({
-          user_id: supplierId,
-          notification_type: notifType,
-          message: notifMsg,
-          related_entity_type: "deliveries",
-          related_entity_id: selected.delivery_id,
-        });
-      }
+    if (rpcErr || !assessment?.ok) {
+      if (rpcErr) console.error("Failed to submit lab assessment:", rpcErr);
+      setError(assessment?.error || "Failed to submit quality assessment. Please try again.");
+      setSubmitting(false);
+      setShowConfirmModal(false);
+      return;
     }
 
     setSubmitting(false);
     setShowConfirmModal(false);
     setSuccess({
-      result: preview.result,
-      moisture: mc,
-      discount: preview.discountValue,
+      result: assessment.result,
+      moisture: assessment.moisture ?? mc,
+      discount: assessment.discount_value ?? preview.discountValue,
       supplierName: getSupplierName(selected),
       netKg: selected.weighing_records?.[0]?.net_weight_kg,
     });
@@ -204,6 +172,7 @@ export default function InspectionQueuePage() {
   }
 
   function resetInspection() {
+    invalidateLookup();
     setSelected(null);
     setMoisture("");
     setPreview(null);
@@ -298,7 +267,7 @@ export default function InspectionQueuePage() {
     return (
       <div className="max-w-lg mx-auto">
         <div className="flex items-center gap-3 mb-6">
-          <button onClick={() => { setSelected(null); setMoisture(""); setPreview(null); setError(""); }}
+          <button onClick={() => { invalidateLookup(); setSelected(null); setMoisture(""); setPreview(null); setError(""); }}
             className="text-brown-light hover:text-brown-dark transition-colors">
             <LuArrowLeft className="w-5 h-5" />
           </button>
@@ -352,17 +321,25 @@ export default function InspectionQueuePage() {
                 </div>
               )}
             </div>
+            {lookupError && (
+              <div role="alert" className="mt-3 flex items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+                <span>{lookupError}</span>
+                {Number.isFinite(Number(moisture)) && moisture !== "" && Number(moisture) >= 0 && Number(moisture) <= 100 && (
+                  <button type="button" onClick={retryLookup} className="shrink-0 font-bold underline">Retry</button>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Note: the live Accepted/Rejected preview box was removed from here.
               The result is now shown for review inside the confirmation modal instead. */}
 
           <div className="flex gap-3 pt-1">
-            <button type="button" onClick={() => { setSelected(null); setMoisture(""); setPreview(null); setError(""); }}
+            <button type="button" onClick={() => { invalidateLookup(); setSelected(null); setMoisture(""); setPreview(null); setError(""); }}
               className="flex-1 py-3 rounded-xl border border-beige-dark text-brown-mid font-semibold text-sm hover:bg-beige transition-all">
               Cancel
             </button>
-            <button type="submit" disabled={submitting || !preview || lookingUp}
+            <button type="submit" disabled={submitting || !preview || lookingUp || Boolean(lookupError)}
               className="flex-1 py-3 rounded-xl font-bold text-sm text-white bg-green-dark hover:bg-green-dark/90 transition-all disabled:opacity-60">
               Review &amp; Submit
             </button>
@@ -466,6 +443,7 @@ export default function InspectionQueuePage() {
                 <li key={d.delivery_id}>
                   <button
                     onClick={() => {
+                      invalidateLookup();
                       setSelected(d);
                       setMoisture("");
                       setPreview(null);

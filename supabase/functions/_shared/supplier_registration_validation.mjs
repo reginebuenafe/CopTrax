@@ -82,3 +82,82 @@ export function validateImageDataUrl(dataUrl, name, originalMime) {
   }
   return { bytes, mimeType: `image/${format}`, extension: format === "jpeg" ? "jpg" : format };
 }
+
+// ── Strict photo validation for the selfie and the ID scan ─────────────────
+export const PHOTO_MIN_BYTES = 1024;
+export const PHOTO_MIN_DIMENSION = 200;
+export const PHOTO_MAX_DIMENSION = 12000;
+
+// Width/height from the JPEG SOF marker or PNG IHDR; null when unreadable.
+// HEIC dimensions are not parsed (the container is not worth hand-parsing).
+export function imageDimensions(bytes) {
+  const format = imageFormat(bytes);
+  if (format === "png") {
+    if (bytes.length < 24) return null;
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    return { width: view.getUint32(16), height: view.getUint32(20) };
+  }
+  if (format === "jpeg") {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    let i = 2;
+    while (i + 9 < bytes.length) {
+      if (bytes[i] !== 0xff) { i++; continue; }
+      const marker = bytes[i + 1];
+      if (marker === 0xff) { i++; continue; }
+      if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) { i += 2; continue; }
+      const length = view.getUint16(i + 2);
+      if (marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker)) {
+        return { height: view.getUint16(i + 5), width: view.getUint16(i + 7) };
+      }
+      if (length < 2) return null;
+      i += 2 + length;
+    }
+  }
+  return null;
+}
+
+// A truncated JPEG/PNG has no end marker.
+function isComplete(bytes, format) {
+  if (format === "jpeg") {
+    for (let i = bytes.length - 1; i > bytes.length - 33 && i > 0; i--) {
+      if (bytes[i] === 0xd9 && bytes[i - 1] === 0xff) return true;
+    }
+    return false;
+  }
+  if (format === "png") {
+    const tail = String.fromCharCode(...bytes.slice(bytes.length - 8, bytes.length - 4));
+    return tail === "IEND";
+  }
+  return true;
+}
+
+// Validates a base64 data URL photo (JPEG, PNG or HEIC). Throws an Error whose
+// message is safe to show the user. Checks the encoded length before decoding.
+export function validatePhotoDataUrl(dataUrl, { maxBytes = REGISTRATION_MAX_FILE_SIZE, label = "photo" } = {}) {
+  const match = typeof dataUrl === "string" && dataUrl.length < Math.ceil(maxBytes * 4 / 3) + 200 &&
+    dataUrl.match(/^data:([^;,]{0,40});base64,([a-z0-9+/]+={0,2})$/i);
+  if (!match) throw new Error(`The ${label} must be a JPEG, PNG or HEIC image of 10 MB or less.`);
+  let bytes;
+  try { bytes = Uint8Array.from(atob(match[2]), char => char.charCodeAt(0)); }
+  catch { throw new Error(`The ${label} could not be read. Please choose it again.`); }
+  if (bytes.length < PHOTO_MIN_BYTES) throw new Error(`The ${label} is too small or empty.`);
+  if (bytes.length > maxBytes) throw new Error(`The ${label} must be 10 MB or smaller.`);
+  const format = imageFormat(bytes);
+  if (!format) throw new Error(IMAGE_FORMAT_ERROR);
+  const declared = match[1].toLowerCase();
+  if (declared && declared !== "application/octet-stream" && MIME_FORMATS[declared] !== format) {
+    throw new Error(`The ${label} file type does not match its contents.`);
+  }
+  if (!isComplete(bytes, format)) throw new Error(`The ${label} appears to be incomplete or corrupted.`);
+  const size = imageDimensions(bytes);
+  if (format !== "heic") {
+    if (!size || !size.width || !size.height) throw new Error(`The ${label} could not be read. Please choose it again.`);
+    if (size.width < PHOTO_MIN_DIMENSION || size.height < PHOTO_MIN_DIMENSION) {
+      throw new Error(`The ${label} is too small. Please use a clearer, larger photo.`);
+    }
+    if (size.width > PHOTO_MAX_DIMENSION || size.height > PHOTO_MAX_DIMENSION) {
+      throw new Error(`The ${label} dimensions are too large.`);
+    }
+  }
+  return { bytes, mimeType: `image/${format}`, extension: format === "jpeg" ? "jpg" : format, width: size?.width ?? null, height: size?.height ?? null };
+}

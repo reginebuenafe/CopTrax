@@ -52,7 +52,7 @@ function json(data: unknown, status = 200) {
 
 function fmtDate(iso: string): string {
   return new Date(iso).toLocaleDateString("en-PH", {
-    month: "long", day: "numeric", year: "numeric",
+    month: "long", day: "numeric", year: "numeric", timeZone: "Asia/Manila",
   });
 }
 
@@ -148,7 +148,6 @@ Deno.serve(async (req) => {
     // ── 6. Render interim signed PDF (Supplier signature only) ───────────────
     const now = new Date();
     const nowIso = now.toISOString();
-    const today  = nowIso.slice(0, 10);
 
     // due_date is not yet known — activation (and due_date) only happen once
     // the Business Owner approves via approve-contract.
@@ -179,20 +178,23 @@ Deno.serve(async (req) => {
     });
 
 
-    const signedPath = `${contract.supplier_id}/${contract_id}/signed.pdf`;
+    // A unique path per attempt: a concurrent or repeated request can never
+    // overwrite the PDF of the attempt that wins.
+    const signedPath = `${contract.supplier_id}/${contract_id}/signed-${Date.now()}-${crypto.randomUUID()}.pdf`;
     const { error: uploadErr } = await admin.storage
       .from(CONTRACT_BUCKET)
       .upload(signedPath, signedPdfBytes, {
         contentType: "application/pdf",
-        upsert:       true,
+        upsert:       false,
       });
     if (uploadErr) {
       return json({ error: `Signed PDF upload failed: ${uploadErr.message}` }, 500);
     }
 
-    // ── 7. Insert immutable audit row for the Supplier signing action ─────────
-    // Only one row here: the Supplier. The BO's image is embedded in the PDF
-    // for visual completeness but does NOT constitute a separate signing event.
+    // ── 7. Record signature + move to Pending Owner Review, atomically ───────
+    // One transaction under a row lock: the immutable audit row and the
+    // Pending -> Pending Owner Review change commit together or not at all, and
+    // a repeated or concurrent request is refused without side effects.
     const ipAddress = callerIP(req);
     const userAgent = req.headers.get("user-agent") ?? "unknown";
 
@@ -201,41 +203,28 @@ Deno.serve(async (req) => {
       .select("esign_file_id")
       .eq("user_id", contract.supplier_id).maybeSingle();
 
-    const { error: sigInsertErr } = await admin
-      .from("contract_signatures").insert({
-        contract_id,
-        signer_id:           contract.supplier_id,
-        signer_role:         "Supplier",
-        esignature_file_id:  supplierVerify?.esign_file_id ?? null,
-        signature_order:     1,
-        signed_at:           nowIso,
-        signature_hash:      contract.contract_hash,
-        ip_address:          ipAddress,
-        user_agent:          userAgent,
-        signature_image_url: supplierSig.sourceUrl,
-      });
-    if (sigInsertErr) {
-      return json({ error: `Signature record insert failed: ${sigInsertErr.message}` }, 500);
-    }
+    const { data: recorded, error: recordErr } = await admin.rpc("record_supplier_signature", {
+      p_contract_id:   contract_id,
+      p_signer_id:     contract.supplier_id,
+      p_esign_file_id: supplierVerify?.esign_file_id ?? null,
+      p_signed_at:     nowIso,
+      p_hash:          contract.contract_hash,
+      p_ip:            ipAddress,
+      p_user_agent:    userAgent,
+      p_image_url:     supplierSig.sourceUrl,
+      p_document_path: signedPath,
+    });
 
-    // ── 8. Move to Pending Owner Review (NOT Active) ─────────────────────────
-    // Guard the transition atomically: only succeeds if the contract is still
-    // 'Pending' at this exact moment, preventing a double-submit/race from
-    // processing the Supplier's signature twice.
-    const { data: updatedRows, error: updateErr } = await admin
-      .from("contracts")
-      .update({
-        status:                 "Pending Owner Review",
-        supplier_authorized_at: nowIso,
-        signing_date:           today,
-        contract_document_url:  signedPath,
-      })
-      .eq("contract_id", contract_id)
-      .eq("status", "Pending")
-      .select("contract_id");
-
-    if (updateErr) return json({ error: `Contract update failed: ${updateErr.message}` }, 500);
-    if (!updatedRows || updatedRows.length === 0) {
+    if (recordErr || !recorded?.ok) {
+      // Nothing was committed: remove the PDF this attempt uploaded.
+      await admin.storage.from(CONTRACT_BUCKET).remove([signedPath]);
+      if (recordErr) {
+        console.error("sign-contract: record_supplier_signature failed:", recordErr.message);
+        return json({ error: "The signature could not be recorded. Please try again." }, 500);
+      }
+      if (recorded?.reason === "hash_mismatch") {
+        return json({ error: "Contract integrity check failed. Signing is refused." }, 409);
+      }
       return json({
         error: "This contract is no longer awaiting your signature (it may have already been signed).",
       }, 409);
@@ -340,6 +329,7 @@ Deno.serve(async (req) => {
     });
 
   } catch (err) {
-    return json({ error: String(err) }, 500);
+    console.error("sign-contract error:", err instanceof Error ? err.message : "unknown");
+    return json({ error: "The contract could not be signed. Please try again." }, 500);
   }
 });

@@ -26,7 +26,7 @@ window.scrollFixture = {
     }
   },
 };
-function FixtureChats() {
+export function FixtureChats() {
   const navigate = useNavigate();
   useEffect(() => { window.scrollFixture.navigate = id => navigate(`/dashboard/${view === "owner" ? "owner" : "supplier"}/conversations/${id}`); }, [navigate]);
   if (view === "widget") return <NegotiationChatWidget />;

@@ -5,6 +5,7 @@ import {
   LuCircleAlert,
 } from "react-icons/lu";
 import { supabase } from "../../lib/supabase";
+import { manilaToday } from "../../utils/manilaDate";
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -664,7 +665,7 @@ async function exportXLSX(reportId, reportLabel, rows, filterDescription, totals
 
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, "Report");
-  XLSX.writeFile(wb, `coptrax_${reportId}_report_${new Date().toISOString().split("T")[0]}.xlsx`);
+  XLSX.writeFile(wb, `coptrax_${reportId}_report_${manilaToday()}.xlsx`);
 }
 
 async function exportPDF(reportId, reportLabel, rows, filterDescription, totalsLines) {
@@ -741,7 +742,7 @@ async function exportPDF(reportId, reportLabel, rows, filterDescription, totalsL
     doc.text(`Page ${i} of ${pageCount}`, pageWidth - margin - 22, pageHeight - 6);
   }
 
-  doc.save(`coptrax_${reportId}_report_${new Date().toISOString().split("T")[0]}.pdf`);
+  doc.save(`coptrax_${reportId}_report_${manilaToday()}.pdf`);
 }
 
 // ── Main page ─────────────────────────────────────────────────────────────────

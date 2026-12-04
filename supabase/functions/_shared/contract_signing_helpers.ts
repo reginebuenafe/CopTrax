@@ -59,3 +59,25 @@ export async function fetchSignatureBytes(
   const bytes = new Uint8Array(await blob.arrayBuffer());
   return { bytes, sourceUrl: storagePath };
 }
+
+/** The Asia/Manila calendar date (YYYY-MM-DD) for an instant. */
+export function manilaDateString(instant: Date): string {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Manila", year: "numeric", month: "2-digit", day: "2-digit",
+  }).formatToParts(instant);
+  const get = (type: string) => parts.find((p) => p.type === type)?.value ?? "";
+  return `${get("year")}-${get("month")}-${get("day")}`;
+}
+
+/**
+ * activation_date + 1 month + 1 day, exactly as PostgreSQL computes
+ * `date + INTERVAL '1 month 1 day'`: the month is added first and clamped to
+ * the last day of that month, then one day is added.
+ */
+export function dueDateFromActivation(activationDate: string): string {
+  const [y, m, d] = activationDate.split("-").map(Number);
+  const target = new Date(Date.UTC(y, m, 1)); // first day of the following month
+  const lastDay = new Date(Date.UTC(target.getUTCFullYear(), target.getUTCMonth() + 1, 0)).getUTCDate();
+  const due = new Date(Date.UTC(target.getUTCFullYear(), target.getUTCMonth(), Math.min(d, lastDay) + 1));
+  return due.toISOString().slice(0, 10);
+}

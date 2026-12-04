@@ -42,7 +42,7 @@ Deno.serve(async (req) => {
     // Step 2: get the caller's role_id from public.users
     const { data: callerRow, error: callerErr } = await admin
       .from("users")
-      .select("role_id")
+      .select("role_id, account_status")
       .eq("user_id", caller.id)
       .single();
 
@@ -50,7 +50,10 @@ Deno.serve(async (req) => {
       return json({ error: `Caller profile not found (user_id=${caller.id}): ${callerErr?.message}` }, 403);
     }
     if (!callerRow.role_id) {
-      return json({ error: "Caller has no role assigned — contact database admin" }, 403);
+      return json({ error: "Caller has no role assigned. Contact the database admin." }, 403);
+    }
+    if (callerRow.account_status !== "Active") {
+      return json({ error: "Only an active Business Owner can create staff accounts" }, 403);
     }
 
     // Step 3: resolve role_id → role_name
@@ -91,13 +94,13 @@ Deno.serve(async (req) => {
       return json({ error: `Role '${role_name}' not found in roles table: ${roleErr?.message}` }, 500);
     }
 
-    // Step 6: create auth user — pass role in user_metadata so the trigger
-    // inserts the profile with the correct role, then our upsert overrides it
+    // Step 6: create the auth user. The signup trigger ignores client metadata
+    // and creates a Pending Supplier row; the upsert below (service role) is
+    // the only place the staff role and Active status are assigned.
     const { data: created, error: createErr } = await admin.auth.admin.createUser({
       email,
       password,
       email_confirm: true,
-      user_metadata: { role: role_name },
     });
 
     if (createErr) {

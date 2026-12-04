@@ -1,51 +1,23 @@
 // auto-release-payments/index.ts
-// Runs automatically every Friday at 5:00 PM PHT (09:00 UTC).
-// Finds all Pending payment batches whose payment_week is on or before today
-// and submits each one to Xendit — reusing the exact same flow as process-payment.
+// Runs every Friday at 5:00 PM PHT (09:00 UTC) through a protected pg_cron call.
+// Submits every Pending batch whose payment_week is due, using the same atomic
+// claim and stable-reference logic as process-payment, and reconciles
+// payouts left Processing by an earlier uncertain outcome.
 //
 // Deploy with --no-verify-jwt after applying the migration that provisions
 // the protected pg_cron invocation.
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import {
+  claimPayout, reconcilePayment, releaseClaim, resolveChannelCode, submitPayout,
+} from "../_shared/xendit_payout.ts";
 
 const XENDIT_SECRET_KEY         = Deno.env.get("XENDIT_SECRET_KEY") ?? "";
 const SUPABASE_URL              = Deno.env.get("SUPABASE_URL") ?? "";
 const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
 
-const BANK_TO_CHANNEL: Record<string, string> = {
-  "BDO Unibank": "PH_BDO",
-  "BDO Network Bank": "PH_BDO",
-  "Bank of the Philippine Islands (BPI)": "PH_BPI",
-  "BPI Direct BanKo": "PH_BPI",
-  "Metropolitan Bank and Trust Company (Metrobank)": "PH_METROBANK",
-  "Land Bank of the Philippines": "PH_LANDBANK",
-  "Philippine National Bank (PNB)": "PH_PNB",
-  "RCBC": "PH_RCBC",
-  "UnionBank of the Philippines": "PH_UNIONBANK",
-  "China Bank": "PH_CHINABANK",
-  "China Bank Savings": "PH_CHINABANK",
-  "Security Bank": "PH_SECURITYBANK",
-  "EastWest Bank": "PH_EASTWEST",
-  "Philippine Savings Bank (PSBank)": "PH_PSBANK",
-  "Maybank Philippines": "PH_MAYBANK",
-  "Development Bank of the Philippines (DBP)": "PH_DBP",
-  "Asia United Bank": "PH_AUB",
-  "Philippine Bank of Communications (PBCOM)": "PH_PBCOM",
-  "SeaBank Philippines": "PH_SEABANK",
-  "GoTyme Bank": "PH_GOTYME",
-  "Tonik Digital Bank": "PH_TONIK",
-  "GCash": "PH_GCASH",
-  "Maya Wallet": "PH_PAYMAYA",
-  "Maya Bank": "PH_PAYMAYA",
-};
-
-function resolveChannelCode(bankName: string): string | null {
-  if (BANK_TO_CHANNEL[bankName]) return BANK_TO_CHANNEL[bankName];
-  const lower = bankName.toLowerCase();
-  for (const [key, code] of Object.entries(BANK_TO_CHANNEL)) {
-    if (lower.includes(key.toLowerCase()) || key.toLowerCase().includes(lower)) return code;
-  }
-  return null;
+function respond(body: unknown, status = 200) {
+  return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 }
 
 Deno.serve(async (req) => {
@@ -58,156 +30,84 @@ Deno.serve(async (req) => {
 
   if (cronConfigErr || !cronConfig?.value) {
     console.error("[auto-release] Payment cron authentication is not configured.");
-    return new Response(JSON.stringify({ error: "Server configuration error" }), { status: 500 });
+    return respond({ error: "Server configuration error" }, 500);
   }
   if ((req.headers.get("x-cron-secret") ?? "") !== cronConfig.value) {
-    return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401 });
+    return respond({ error: "Unauthorized" }, 401);
+  }
+  if (!XENDIT_SECRET_KEY) {
+    console.error("[auto-release] XENDIT_SECRET_KEY not configured.");
+    return respond({ error: "Server configuration error" }, 500);
   }
 
   try {
-    // Find all Pending batches whose disbursement week is today or earlier
-    const today = new Date().toISOString().split("T")[0];
-    const { data: payments, error: fetchErr } = await supabase
-      .from("payments")
-      .select(`
-        payment_id, total_amount, payment_week,
-        supplier:supplier_id(user_id, first_name, last_name)
-      `)
-      .eq("payment_status", "Pending")
-      .lte("payment_week", today);
-
-    if (fetchErr) {
-      console.error("[auto-release] Failed to fetch pending payments:", fetchErr.message);
-      return new Response(JSON.stringify({ error: fetchErr.message }), { status: 500 });
-    }
-
-    if (!payments || payments.length === 0) {
-      console.log("[auto-release] No pending payments due for release today.");
-      return new Response(JSON.stringify({ released: 0 }), { status: 200 });
-    }
-
-    console.log(`[auto-release] Found ${payments.length} payment(s) to release.`);
-
     const results: { payment_id: string; status: string; error?: string }[] = [];
 
-    for (const payment of payments) {
+    // 1. Resolve payouts left Processing (uncertain outcome) before anything new.
+    const { data: open } = await supabase
+      .from("payments")
+      .select("payment_id, supplier_id, total_amount, payment_status, payout_reference_id, payout_sent_at, payout_claimed_at")
+      .eq("payment_status", "Processing")
+      .not("payout_reference_id", "is", null);
+    for (const p of open ?? []) {
+      const r = await reconcilePayment(supabase, XENDIT_SECRET_KEY, p);
+      results.push({ payment_id: p.payment_id, status: `reconciled:${r.state}`, error: r.state === "unknown" ? r.message : undefined });
+    }
+
+    // 2. Pending batches whose disbursement week is today or earlier (Manila date).
+    const today = new Date(Date.now() + 8 * 3600 * 1000).toISOString().split("T")[0];
+    const { data: payments, error: fetchErr } = await supabase
+      .from("payments")
+      .select("payment_id, supplier_id")
+      .eq("payment_status", "Pending")
+      .lte("payment_week", today);
+    if (fetchErr) {
+      console.error("[auto-release] Failed to fetch pending payments:", fetchErr.message);
+      return respond({ error: "Failed to load pending payments" }, 500);
+    }
+
+    for (const payment of payments ?? []) {
       const pid = payment.payment_id;
 
-      // Mark Processing to prevent duplicate submissions
-      const { data: claimedPayments, error: markErr } = await supabase
-        .from("payments")
-        .update({ payment_status: "Processing" })
-        .eq("payment_id", pid)
-        .eq("payment_status", "Pending")
-        .select("payment_id");
-
-      if (markErr) {
-        results.push({ payment_id: pid, status: "skipped", error: markErr.message });
-        continue;
-      }
-      if (!claimedPayments || claimedPayments.length === 0) {
-        results.push({ payment_id: pid, status: "skipped" });
-        continue;
-      }
-
-      const supplier = Array.isArray(payment.supplier) ? payment.supplier[0] : payment.supplier;
-      if (!supplier?.user_id) {
-        await supabase.from("payments").update({ payment_status: "Pending" }).eq("payment_id", pid);
-        results.push({ payment_id: pid, status: "failed", error: "Payment supplier record is missing" });
-        continue;
-      }
-
-      // Fetch supplier bank account
+      // Pre-flight checks before claiming
       const { data: bankAccount } = await supabase
         .from("bank_accounts")
         .select("bank_name, account_name, account_number")
-        .eq("user_id", supplier.user_id)
+        .eq("user_id", payment.supplier_id)
         .single();
-
-      if (!bankAccount) {
-        await supabase.from("payments").update({ payment_status: "Pending" }).eq("payment_id", pid);
-        results.push({ payment_id: pid, status: "failed", error: "No bank account on file" });
-        continue;
-      }
-
-      if (!XENDIT_SECRET_KEY) {
-        await supabase.from("payments").update({ payment_status: "Pending" }).eq("payment_id", pid);
-        results.push({ payment_id: pid, status: "failed", error: "XENDIT_SECRET_KEY not configured" });
-        continue;
-      }
-
+      if (!bankAccount) { results.push({ payment_id: pid, status: "failed", error: "No bank account on file" }); continue; }
       const channelCode = resolveChannelCode(bankAccount.bank_name);
-      if (!channelCode) {
-        await supabase.from("payments").update({ payment_status: "Pending" }).eq("payment_id", pid);
-        results.push({ payment_id: pid, status: "failed", error: `Unsupported bank: ${bankAccount.bank_name}` });
-        continue;
-      }
+      if (!channelCode) { results.push({ payment_id: pid, status: "failed", error: `Unsupported bank: ${bankAccount.bank_name}` }); continue; }
 
-      const referenceId = `coptrax-${pid}-${Date.now()}`;
-      let xenditRes: Response;
-      let xenditData: Record<string, unknown>;
-      try {
-        xenditRes = await fetch("https://api.xendit.co/v2/payouts", {
-          method: "POST",
-          headers: {
-            "Authorization": `Basic ${btoa(XENDIT_SECRET_KEY + ":")}`,
-            "Content-Type": "application/json",
-            "idempotency-key": referenceId,
-          },
-          body: JSON.stringify({
-            reference_id:      referenceId,
-            currency:          "PHP",
-            channel_code:      channelCode,
-            channel_properties: {
-              account_holder_name: bankAccount.account_name,
-              account_number:      bankAccount.account_number,
-            },
-            amount:      Number(payment.total_amount),
-            description: `CopTrax auto-payout – week of ${payment.payment_week}`,
-          }),
-        });
-        xenditData = await xenditRes.json() as Record<string, unknown>;
-      } catch (error) {
-        console.error(`[auto-release] Payout outcome is unknown for payment_id=${pid}: ${String(error)}`);
-        results.push({
-          payment_id: pid,
-          status: "processing",
-          error: "Payout response could not be confirmed; left Processing to prevent duplicate transfer",
-        });
-        continue;
-      }
+      const claim = await claimPayout(supabase, pid);
+      if (!claim.claimed) { results.push({ payment_id: pid, status: "skipped", error: claim.reason }); continue; }
 
-      if (!xenditRes.ok) {
-        await supabase.from("payments").update({ payment_status: "Failed" }).eq("payment_id", pid);
-        results.push({ payment_id: pid, status: "failed", error: String(xenditData.message ?? "Xendit error") });
-        continue;
-      }
+      const r = await submitPayout(supabase, XENDIT_SECRET_KEY, {
+        paymentId: pid,
+        referenceId: claim.reference_id!,
+        channelCode,
+        accountName: bankAccount.account_name,
+        accountNumber: bankAccount.account_number,
+        amount: Number(claim.total_amount),
+        description: `CopTrax auto-payout – payment ${pid.slice(0, 8)}`,
+      });
 
-      const xenditPayoutId = (xenditData.payout_id as string) ?? referenceId;
-      const { error: payoutRefErr } = await supabase
-        .from("payments")
-        .update({ xendit_payout_id: xenditPayoutId })
-        .eq("payment_id", pid)
-        .eq("payment_status", "Processing");
-      if (payoutRefErr) {
-        console.error(`[auto-release] Failed to store payout ID for payment_id=${pid}: ${payoutRefErr.message}`);
-        results.push({
-          payment_id: pid,
-          status: "processing",
-          error: "Payout created; webhook fallback matching will be used",
-        });
-        continue;
+      if (r.outcome === "aborted") {
+        await releaseClaim(supabase, pid, claim.reference_id!);
+        results.push({ payment_id: pid, status: "failed", error: r.message });
+      } else if (r.outcome === "rejected") {
+        results.push({ payment_id: pid, status: "failed", error: r.message });
+      } else if (r.outcome === "uncertain") {
+        results.push({ payment_id: pid, status: "processing", error: r.message });
+      } else {
+        results.push({ payment_id: pid, status: "processing" });
+        console.log(`[auto-release] Submitted payout for payment_id=${pid} reference_id=${claim.reference_id}`);
       }
-      results.push({ payment_id: pid, status: "processing" });
-      console.log(`[auto-release] Submitted payout for payment_id=${pid} payout_id=${xenditPayoutId}`);
     }
 
-    return new Response(JSON.stringify({ released: results.filter(r => r.status === "processing").length, results }), {
-      status: 200,
-      headers: { "Content-Type": "application/json" },
-    });
+    return respond({ released: results.filter((r) => r.status === "processing").length, results });
   } catch (err) {
-    console.error("[auto-release] Unexpected error:", err);
-    return new Response(JSON.stringify({ error: String(err) }), { status: 500 });
+    console.error("[auto-release] Unexpected error:", err instanceof Error ? err.message : "error");
+    return respond({ error: "Unexpected error" }, 500);
   }
 });

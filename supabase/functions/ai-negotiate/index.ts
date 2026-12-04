@@ -240,74 +240,68 @@ Deno.serve(async (req) => {
       });
     }
 
-    // 3. Fetch current spot price
-    const { data: spotRow } = await db
-      .from("spot_price")
-      .select("price_per_kg")
-      .limit(1)
-      .single();
-
-    const spotPrice  = spotRow ? Number(spotRow.price_per_kg) : 0;
-    const offerPrice = Number(proposal.proposed_price_per_kg);
-
-    // Centralized pricing decision — driven purely by the supplier's actual
-    // overall rating (spotPrice + ratingPremium). No volume/history/breach
-    // adjustments are applied to the price.
-    const pricing = await computeNegotiationPrice(
-      db,
-      proposal.supplier_id,
-      spotPrice,
-    );
-    const threshold = pricing.recommendedPrice;
-
-    console.log("ai-negotiate: pricing factors", pricing);
-
-    if (offerPrice <= threshold) {
-      // ── ACCEPT ──────────────────────────────────────────────────────────────
-      // Generate and send the contract automatically
-      await generateAndSendContract(db, conv, proposal);
-
-      return new Response(JSON.stringify({ action: "accepted", price: offerPrice, pricing }), {
-        status: 200, headers: { ...CORS, "Content-Type": "application/json" },
-      });
-    } else {
-      // ── COUNTEROFFER at the centrally-computed recommended price ─────────
-      const counterPrice = threshold;
-
-      // Mark the Supplier's proposal as Modified
-      await db.from("proposal_forms")
-        .update({ proposal_status: "Modified", reviewed_by: conv.business_owner_id })
-        .eq("proposal_id", proposal_id);
-
-      // Insert BO counteroffer (flagged as AI-generated so the Supplier UI can
-      // clearly indicate this counteroffer came from the AI negotiator).
-      await db.from("proposal_forms").insert({
-        conversation_id:       conv.conversation_id,
-        supplier_id:           conv.supplier_id,
-        proposed_price_per_kg: counterPrice,
-        proposed_volume_tons:  proposal.proposed_volume_tons,
-        proposal_status:       "Pending",
-        supersedes_proposal_id: proposal_id,
-        submitted_by:          conv.business_owner_id,
-        is_ai_generated:       true,
-      });
-
-      // Notify supplier
-      await db.from("notifications").insert({
-        user_id:             conv.supplier_id,
-        notification_type:   "Counteroffer",
-        message:             `NERC Copra Trading sent a counteroffer of ₱${counterPrice.toFixed(2)}/kg. Review it in the chat.`,
-        related_entity_type: "conversations",
-        related_entity_id:   conv.conversation_id,
-      });
-
-      return new Response(JSON.stringify({ action: "counteroffered", counter_price: counterPrice, pricing }), {
+    // Claim the proposal so concurrent callers, retries and trigger re-fires
+    // cannot respond to it twice. Only the winning caller continues.
+    const { data: claim, error: claimErr } = await db.rpc("claim_ai_negotiation", { p_proposal_id: proposal_id });
+    if (claimErr) throw new Error(`Claim failed: ${claimErr.message}`);
+    if (!claim?.claimed) {
+      return new Response(JSON.stringify({ skipped: `Already handled (${claim?.reason ?? "unknown"})` }), {
         status: 200, headers: { ...CORS, "Content-Type": "application/json" },
       });
     }
+
+    try {
+      // 3. Fetch current spot price
+      const { data: spotRow, error: spotErr } = await db
+        .from("spot_price")
+        .select("price_per_kg")
+        .limit(1)
+        .single();
+      if (spotErr || !spotRow) throw new Error("Spot price is unavailable");
+
+      const spotPrice  = Number(spotRow.price_per_kg);
+      const offerPrice = Number(proposal.proposed_price_per_kg);
+
+      // Centralized pricing decision, driven purely by the supplier's actual
+      // overall rating (spotPrice + ratingPremium).
+      const pricing = await computeNegotiationPrice(db, proposal.supplier_id, spotPrice);
+      const threshold = pricing.recommendedPrice;
+
+      console.log("ai-negotiate: pricing factors", pricing);
+
+      if (offerPrice <= threshold) {
+        // ACCEPT: generate and send the contract automatically
+        await generateAndSendContract(db, conv, proposal);
+        await db.rpc("finish_ai_negotiation", { p_proposal_id: proposal_id, p_status: "completed", p_action: "accepted" });
+        return new Response(JSON.stringify({ action: "accepted", price: offerPrice, pricing }), {
+          status: 200, headers: { ...CORS, "Content-Type": "application/json" },
+        });
+      }
+
+      // COUNTEROFFER at the centrally-computed price, atomically: the original
+      // becomes Modified, the counteroffer and notification are created, or none.
+      const { data: counter, error: counterErr } = await db.rpc("ai_counteroffer", {
+        p_proposal_id: proposal_id,
+        p_price: threshold,
+      });
+      if (counterErr) throw new Error(`Counteroffer failed: ${counterErr.message}`);
+      if (!counter?.ok) {
+        await db.rpc("finish_ai_negotiation", { p_proposal_id: proposal_id, p_status: "skipped", p_action: counter?.reason ?? null });
+        return new Response(JSON.stringify({ skipped: `Counteroffer not created (${counter?.reason ?? "unknown"})` }), {
+          status: 200, headers: { ...CORS, "Content-Type": "application/json" },
+        });
+      }
+      await db.rpc("finish_ai_negotiation", { p_proposal_id: proposal_id, p_status: "completed", p_action: "counteroffered" });
+      return new Response(JSON.stringify({ action: "counteroffered", counter_price: threshold, pricing }), {
+        status: 200, headers: { ...CORS, "Content-Type": "application/json" },
+      });
+    } catch (inner) {
+      await db.rpc("finish_ai_negotiation", { p_proposal_id: proposal_id, p_status: "failed", p_action: null });
+      throw inner;
+    }
   } catch (err) {
     console.error("ai-negotiate error:", err);
-    return new Response(JSON.stringify({ error: String(err) }), {
+    return new Response(JSON.stringify({ error: "AI negotiation could not be completed." }), {
       status: 500, headers: { ...CORS, "Content-Type": "application/json" },
     });
   }

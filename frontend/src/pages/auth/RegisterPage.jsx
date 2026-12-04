@@ -13,7 +13,7 @@ import jsQR from "jsqr";
 import TermsConfirmModal from "../../components/TermsConfirmModal";
 import {
   REGISTRATION_IMAGE_ACCEPT, PASSWORD_RULE, PASSWORD_ERROR,
-  emailError, passwordError, validateImageFile,
+  emailError, passwordError, validateImageFile, validatePhotoDataUrl,
 } from "../../../../supabase/functions/_shared/supplier_registration_validation.mjs";
 
 const PH_BANKS = [
@@ -310,7 +310,7 @@ export default function RegisterPage() {
   const [error,   setError]   = useState("");
   const [fieldErrors, setFieldErrors] = useState({});
   const [imageValidating, setImageValidating] = useState({});
-  const imageRequestRef = useRef({ govIdPhoto: 0, signaturePhoto: 0 });
+  const imageRequestRef = useRef({ govIdPhoto: 0, selfiePhoto: 0, signaturePhoto: 0 });
   const navigationPendingRef = useRef(false);
   const submissionPendingRef = useRef(false);
   const [loading, setLoading] = useState(false);
@@ -345,7 +345,7 @@ export default function RegisterPage() {
 
   async function acceptRegistrationPhoto(field, photo) {
     const request = ++imageRequestRef.current[field];
-    const update = field === "govIdPhoto" ? updateGovIdPhoto : setSignaturePhoto;
+    const update = field === "govIdPhoto" ? updateGovIdPhoto : field === "selfiePhoto" ? setSelfiePhoto : setSignaturePhoto;
     update(null);
     setFieldErrors(current => ({ ...current, [field]: "" }));
     setImageValidating(current => ({ ...current, [field]: !!photo }));
@@ -355,6 +355,12 @@ export default function RegisterPage() {
     if (!message) {
       try { dataUrl = await blobToDataUrl(photo.file); }
       catch { message = "The image could not be read. Please choose it again."; }
+    }
+    // The selfie gets the same strict checks the server applies on upload
+    // (real image data, size, dimensions, not truncated).
+    if (!message && field === "selfiePhoto") {
+      try { validatePhotoDataUrl(dataUrl, { label: "selfie photo" }); }
+      catch (validationError) { message = validationError.message; }
     }
     if (request !== imageRequestRef.current[field]) return;
     setImageValidating(current => ({ ...current, [field]: false }));
@@ -373,9 +379,10 @@ export default function RegisterPage() {
   }
 
   const credentialInvalid = !!emailError(form.email) || !!passwordError(form.password) || form.password !== form.confirmPassword;
-  const uploadsInvalid = !!fieldErrors.govIdPhoto || !!fieldErrors.signaturePhoto || Object.values(imageValidating).some(Boolean);
+  const uploadsInvalid = !!fieldErrors.govIdPhoto || !!fieldErrors.selfiePhoto || !!fieldErrors.signaturePhoto || Object.values(imageValidating).some(Boolean);
   const nextBlocked = (currentStep === 0 && (fieldErrors.govIdPhoto || imageValidating.govIdPhoto || idExtracting)) ||
     (currentStep === 1 && credentialInvalid) ||
+    (currentStep === 2 && (fieldErrors.selfiePhoto || imageValidating.selfiePhoto)) ||
     (currentStep === 3 && (fieldErrors.signaturePhoto || imageValidating.signaturePhoto));
 
   async function decodeBankQr(file) {
@@ -515,6 +522,7 @@ export default function RegisterPage() {
     }
     if (step === 2) {
       if (!selfiePhoto) { setError("Please provide a selfie holding your ID."); return false; }
+      if (!await revalidatePhoto("selfiePhoto", selfiePhoto)) return false;
     }
     if (step === 3) {
       if (!signaturePhoto) { setError("Please provide a photo of your handwritten signature."); return false; }
@@ -929,12 +937,16 @@ export default function RegisterPage() {
             label="Selfie holding your government ID"
             required
             preview={selfiePhoto?.dataUrl ?? null}
-            onFile={v => setSelfiePhoto(v)}
+            accept={REGISTRATION_IMAGE_ACCEPT}
+            formatHint="JPEG (.jpg, .jpeg), PNG (.png), or HEIC (.heic, .heif) · max 10 MB"
+            error={fieldErrors.selfiePhoto}
+            onSelect={file => acceptRegistrationPhoto("selfiePhoto", { file })}
+            onFile={photo => acceptRegistrationPhoto("selfiePhoto", photo)}
             onCamera={() => setCamera({
               facing: "user",
               title: "Selfie holding your Government ID",
               instructions: "Hold your government ID clearly beside your face. Make sure your face and the ID text are both visible and in focus.",
-              onCapture: v => setSelfiePhoto(v),
+              onCapture: photo => acceptRegistrationPhoto("selfiePhoto", photo),
             })}
           />
         </div>

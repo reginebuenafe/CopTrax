@@ -7,6 +7,7 @@ import {
 import { supabase } from "../../lib/supabase";
 import { useAuth } from "../../contexts/AuthContext";
 import ReportCorrectionModal from "../../components/ReportCorrectionModal";
+import { manilaToday } from "../../utils/manilaDate";
 
 function fmtKg(n) { return Number(n ?? 0).toLocaleString("en-PH", { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
 
@@ -16,7 +17,7 @@ export default function WalkinDeliveryForm() {
 
   const [form, setForm] = useState({
     supplierName: "",
-    deliveryDate: new Date().toISOString().split("T")[0],
+    deliveryDate: manilaToday(),
     weight: "",
     numSacks: "",
     condition: "Dry",
@@ -87,6 +88,8 @@ export default function WalkinDeliveryForm() {
     }
 
     const computedAmount = Math.round(finalWeight * currentSpotPrice * 100) / 100;
+    // Always today's Philippine date; the server enforces this as well.
+    const deliveryDate = manilaToday();
 
     // 2. Create delivery — lock in spot price at submission time
     const { data: delivery, error: dErr } = await supabase
@@ -94,7 +97,7 @@ export default function WalkinDeliveryForm() {
       .insert({
         delivery_source:      "Walkin",
         walkin_supplier_id:   walkinSupplier.walkin_supplier_id,
-        delivery_date:        form.deliveryDate,
+        delivery_date:        deliveryDate,
         weigher_id:           user.id,
         delivery_status:      "Accepted",
         walkin_spot_price_kg: currentSpotPrice,
@@ -132,7 +135,7 @@ export default function WalkinDeliveryForm() {
       source_type:   "Walkin",
       batch_status:  "Walk-in Holding",
       weight_kg:     finalWeight,
-      recorded_date: form.deliveryDate,
+      recorded_date: deliveryDate,
     });
 
     if (ibErr) {
@@ -215,7 +218,7 @@ export default function WalkinDeliveryForm() {
               setReviewing(false);
               setReportingIssue(false);
               setIssueSaved(false);
-              setForm({ supplierName: "", deliveryDate: new Date().toISOString().split("T")[0], weight: "", numSacks: "", condition: "Dry" });
+              setForm({ supplierName: "", deliveryDate: manilaToday(), weight: "", numSacks: "", condition: "Dry" });
             }}
               className="flex-1 py-2.5 rounded-xl border border-beige-dark text-brown-mid font-semibold text-sm hover:bg-beige transition-all">
               Record Another
@@ -286,7 +289,7 @@ export default function WalkinDeliveryForm() {
             <label className="block text-xs font-medium text-brown-dark mb-1.5">
               <LuCalendar className="inline w-3 h-3 mr-1" /> Delivery Date <span className="text-red-500">*</span>
             </label>
-            <input type="date" required value={form.deliveryDate} onChange={set("deliveryDate")} className={`${inputClass} h-[42px] appearance-none`} />
+            <input type="date" required readOnly value={form.deliveryDate} title="Deliveries are recorded under today's date" className={`${inputClass} h-[42px] appearance-none bg-beige/60 cursor-not-allowed`} />
           </div>
         </div>
 
